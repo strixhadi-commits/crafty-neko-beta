@@ -1,0 +1,18 @@
+# Runtime data, secrets, and user-managed worlds/backups
+data/
+servers/
+backups/
+java/
+runtimes/
+__pycache__/
+*.pyc
+*.pyo
+*.tar.gz
+.env
+
+# Downloaded external binaries (installed via install.sh / runtime)
+bin/bore
+bin/playit
+bin/playitd
+bin/depotdownloader/
+bin/steam_sdk/

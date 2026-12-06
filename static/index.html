@@ -1,0 +1,2070 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-cat="off">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crafty Neko BETA — Game Server Hosting</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Auth Overlay -->
+  <div id="auth-screen" class="auth-screen hidden">
+    <div class="auth-card">
+      <div class="brand-row">
+        <div class="brand-logo" aria-hidden="true">
+          <svg class="logo-cube" viewBox="0 0 32 32" width="24" height="24" fill="none">
+            <polygon points="16,3 28,9.5 16,16 4,9.5" fill="var(--primary)"/>
+            <polygon points="4,9.5 16,16 16,29 4,22.5" fill="var(--primary-2)"/>
+            <polygon points="28,9.5 28,22.5 16,29 16,16" fill="var(--surface-3)"/>
+            <path d="M16 3L28 9.5V22.5L16 29L4 22.5V9.5L16 3Z" stroke="var(--link)" stroke-width="1.3" stroke-linejoin="round"/>
+          </svg>
+          <svg class="logo-neko" viewBox="0 0 32 32" width="24" height="24" fill="none">
+            <path d="M5 25V7L11.5 13H20.5L27 7V25C27 27.2 25.2 29 23 29H9C6.8 29 5 27.2 5 25Z" fill="var(--surface-2)" stroke="var(--primary)" stroke-width="1.4" stroke-linejoin="round"/>
+            <polygon points="6.8,9.8 6.8,14.2 10.6,13.2" fill="var(--primary)"/>
+            <polygon points="25.2,9.8 25.2,14.2 21.4,13.2" fill="var(--primary)"/>
+            <circle cx="11.8" cy="19" r="1.9" fill="var(--text)"/>
+            <circle cx="20.2" cy="19" r="1.9" fill="var(--text)"/>
+            <polygon points="14.7,22 17.3,22 16,23.8" fill="#fb7185"/>
+            <path d="M3 20H7.5M3.5 23H7.5M24.5 20H29M24.5 23H28.5" stroke="var(--muted)" stroke-width="1.2" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <h1 style="margin:0;font-size:1.3rem"><span data-brand-name>Crafty Neko</span> <span class="ver-pill beta" data-ver-pill>v1.09 BETA</span></h1>
+          <p class="muted sm-text" style="margin:2px 0 0">Game Server &amp; Modpack Hosting</p>
+        </div>
+      </div>
+      <h2 id="auth-title" style="margin:14px 0 4px">Sign In</h2>
+      <p id="auth-subtitle" class="muted sm-text" style="margin:0 0 16px"></p>
+      <form id="auth-form">
+        <label>
+          <span>Username</span>
+          <input id="auth-username" type="text" required minlength="2" maxlength="32" autocomplete="username" placeholder="admin" />
+        </label>
+        <label>
+          <span>Password</span>
+          <input id="auth-password" type="password" required minlength="6" autocomplete="current-password" placeholder="At least 6 characters" />
+        </label>
+        <div id="auth-totp-wrap" class="hidden">
+          <label>
+            <span>2FA Authenticator Code</span>
+            <input id="auth-totp-code" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="6-digit code (e.g. 123456)" />
+          </label>
+        </div>
+        <div id="auth-error" class="alert error hidden"></div>
+        <button id="auth-submit" type="submit" class="btn primary full">Continue</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Mobile Topbar -->
+  <div id="mobile-topbar" class="mobile-topbar hidden">
+    <button id="mobile-menu-btn" type="button" class="btn ghost sm" aria-label="Toggle navigation">&#9776; Menu</button>
+    <div class="brand-name"><span data-brand-name>Crafty Neko</span> <span class="ver-pill beta" data-ver-pill>v1.09 BETA</span></div>
+    <span id="mobile-cpu-pill" class="badge neutral">0%</span>
+  </div>
+  <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+  <!-- Main Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <div>
+        <div class="sidebar-head">
+          <div class="brand-row" style="margin-bottom:0">
+            <div class="brand-logo" aria-hidden="true">
+              <svg class="logo-cube" viewBox="0 0 32 32" width="22" height="22" fill="none">
+                <polygon points="16,3 28,9.5 16,16 4,9.5" fill="var(--primary)"/>
+                <polygon points="4,9.5 16,16 16,29 4,22.5" fill="var(--primary-2)"/>
+                <polygon points="28,9.5 28,22.5 16,29 16,16" fill="var(--surface-3)"/>
+                <path d="M16 3L28 9.5V22.5L16 29L4 22.5V9.5L16 3Z" stroke="var(--link)" stroke-width="1.3" stroke-linejoin="round"/>
+              </svg>
+              <svg class="logo-neko" viewBox="0 0 32 32" width="22" height="22" fill="none">
+                <path d="M5 25V7L11.5 13H20.5L27 7V25C27 27.2 25.2 29 23 29H9C6.8 29 5 27.2 5 25Z" fill="var(--surface-2)" stroke="var(--primary)" stroke-width="1.4" stroke-linejoin="round"/>
+                <polygon points="6.8,9.8 6.8,14.2 10.6,13.2" fill="var(--primary)"/>
+                <polygon points="25.2,9.8 25.2,14.2 21.4,13.2" fill="var(--primary)"/>
+                <circle cx="11.8" cy="19" r="1.9" fill="var(--text)"/>
+                <circle cx="20.2" cy="19" r="1.9" fill="var(--text)"/>
+                <polygon points="14.7,22 17.3,22 16,23.8" fill="#fb7185"/>
+                <path d="M3 20H7.5M3.5 23H7.5M24.5 20H29M24.5 23H28.5" stroke="var(--muted)" stroke-width="1.2" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <div>
+              <div class="brand-name"><span data-brand-name>Crafty Neko</span> <span class="ver-pill beta" data-ver-pill>v1.09 BETA</span></div>
+              <div class="brand-sub" id="beta-host-sub">v1.09 Beta &bull; Separate Port</div>
+            </div>
+          </div>
+          <button type="button" id="open-palette-btn" class="palette-trigger" title="Quick Command Palette (Ctrl+K)">
+            <span>Quick jump...</span>
+            <kbd>Ctrl+K</kbd>
+          </button>
+        </div>
+
+        <nav class="nav-list">
+          <button class="nav-item active" data-view="servers">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor"><path d="M3 4a2 2 0 012-2h10a2 2 0 012 2v3a2 2 0 01-2 2H5a2 2 0 01-2-2V4zm0 9a2 2 0 012-2h10a2 2 0 012 2v3a2 2 0 01-2 2H5a2 2 0 01-2-2v-3z"/></svg>
+            <span>Servers</span>
+            <span id="nav-srv-count" class="nav-pill">0</span>
+          </button>
+          <button class="nav-item admin-only" data-view="modpacks">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor"><path d="M10 2L3 5.5v9L10 18l7-3.5v-9L10 2zm0 2.2L14.6 6.5 10 8.8 5.4 6.5 10 4.2zM5 8.1l4.2 2.1v5.3L5 13.4V8.1zm10 5.3l-4.2 2.1v-5.3L15 8.1v5.3z"/></svg>
+            <span>Upload / Discover</span>
+          </button>
+          <button class="nav-item admin-only" data-view="tunnel">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor"><path d="M10 2a8 8 0 100 16 8 8 0 000-16zm5.9 7h-2.5a12.5 12.5 0 00-1.1-4.3A6.02 6.02 0 0115.9 9zM10 4.1c.9 1.2 1.5 2.9 1.7 4.9H8.3C8.5 7 9.1 5.3 10 4.1zM4.1 11h2.5c.2 1.6.6 3.1 1.1 4.3A6.02 6.02 0 014.1 11zm2.5-2H4.1a6.02 6.02 0 013.6-4.3A12.5 12.5 0 006.6 9zM10 15.9c-.9-1.2-1.5-2.9-1.7-4.9h3.4c-.2 2-.8 3.7-1.7 4.9zm2.3-.6c.5-1.2.9-2.7 1.1-4.3h2.5a6.02 6.02 0 01-3.6 4.3z"/></svg>
+            <span>Public Access</span>
+          </button>
+          <button class="nav-item admin-only" data-view="storage">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor"><path d="M3 5a2 2 0 012-2h10a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V5zm3 1v2h8V6H6zm0 4v2h8v-2H6zm0 4v2h5v-2H6z"/></svg>
+            <span>Storage &amp; Java</span>
+          </button>
+          <button class="nav-item admin-only" data-view="users">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor"><path d="M9 6a3 3 0 11-6 0 3 3 0 016 0zm8 0a3 3 0 11-6 0 3 3 0 016 0zM12.93 17c.046-.327.07-.66.07-1a6.97 6.97 0 00-1.5-4.33A5 5 0 0119 16v1h-6.07zM6 11a5 5 0 015 5v1H1v-1a5 5 0 015-5z"/></svg>
+            <span>Users &amp; Roles</span>
+          </button>
+          <button class="nav-item admin-only" data-view="logs">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor"><path fill-rule="evenodd" d="M3 4a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 4a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 4a1 1 0 011-1h8a1 1 0 110 2H4a1 1 0 01-1-1zm0 4a1 1 0 011-1h6a1 1 0 110 2H4a1 1 0 01-1-1z" clip-rule="evenodd"/></svg>
+            <span>Activity Logs</span>
+          </button>
+          <button class="nav-item admin-only" data-view="settings">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor"><path fill-rule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.53 1.53 0 01-2.29.95c-1.37-.84-2.94.73-2.1 2.1.54.88.14 2.04-.95 2.29-1.56.38-1.56 2.6 0 2.98 1.09.25 1.49 1.41.95 2.29-.84 1.37.73 2.94 2.1 2.1.88-.54 2.04-.14 2.29.95.38 1.56 2.6 1.56 2.98 0 .25-1.09 1.41-1.49 2.29-.95 1.37.84 2.94-.73 2.1-2.1-.54-.88-.14-2.04.95-2.29 1.56-.38 1.56-2.6 0-2.98-1.09-.25-1.49-1.41-.95-2.29.84-1.37-.73-2.94-2.1-2.1-.88.54-2.04.14-2.29-.95zM10 13a3 3 0 100-6 3 3 0 000 6z" clip-rule="evenodd"/></svg>
+            <span>Settings</span>
+          </button>
+          <button class="nav-item" data-view="docs">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor"><path d="M9 4.804A7.968 7.968 0 005.5 4c-1.255 0-2.443.29-3.5.804v10A7.969 7.969 0 015.5 14c1.669 0 3.218.51 4.5 1.385A7.962 7.962 0 0114.5 14c1.255 0 2.443.29 3.5.804v-10A7.968 7.968 0 0014.5 4c-1.255 0-2.443.29-3.5.804V12a1 1 0 11-2 0V4.804z"/></svg>
+            <span>Docs</span>
+          </button>
+          <button class="nav-item" data-view="about">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg>
+            <span>About &amp; Contact</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <div id="neko-mascot-box" class="neko-mascot-box" role="button" tabindex="0" title="Click to pet the server cat!">
+          <svg class="neko-mascot-svg" viewBox="0 0 68 42" width="54" height="34" fill="none" aria-hidden="true">
+            <path class="neko-tail" d="M50 31 C59 30, 63 21, 57 16 C54 14, 51 18, 54 22" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" fill="none"/>
+            <ellipse cx="31" cy="28" rx="17" ry="9.5" fill="currentColor" opacity="0.92"/>
+            <circle cx="18.5" cy="21.5" r="9.5" fill="currentColor"/>
+            <polygon points="10.5,16.5 12.5,6.5 18.5,13.5" fill="currentColor"/>
+            <polygon points="19.5,13.5 25.5,6.5 26.5,16.5" fill="currentColor"/>
+            <polygon points="12.2,15 13.2,9.2 16.8,13.5" fill="var(--primary)" opacity="0.7"/>
+            <polygon points="20.6,13.5 24.2,9.2 24.9,15" fill="var(--primary)" opacity="0.7"/>
+            <path d="M14 21 Q16 19.2 18 21" stroke="var(--bg)" stroke-width="1.6" stroke-linecap="round" fill="none"/>
+            <path d="M20 21 Q22 19.2 24 21" stroke="var(--bg)" stroke-width="1.6" stroke-linecap="round" fill="none"/>
+            <polygon points="18,23.2 20,23.2 19,24.6" fill="#fb7185"/>
+            <ellipse cx="14.5" cy="35.5" rx="3.2" ry="2" fill="currentColor"/>
+            <ellipse cx="40.5" cy="35.5" rx="3.5" ry="2" fill="currentColor"/>
+          </svg>
+          <div class="neko-mascot-meta">
+            <strong id="neko-mascot-mood" class="neko-mascot-mood">Loafing peacefully...</strong>
+            <span id="neko-mascot-sub" class="neko-mascot-sub muted">Click to pet &#128062;</span>
+          </div>
+          <span id="neko-heart" class="neko-heart" aria-hidden="true">&hearts;</span>
+        </div>
+
+        <div class="theme-picker-row">
+          <span class="muted sm-text">Theme</span>
+          <select id="theme-select" class="theme-select" aria-label="Color Theme">
+            <option value="dark">Emerald Dark</option>
+            <option value="light">Crisp Light</option>
+            <option value="cyber">Cyber Neon</option>
+            <option value="sunset">Sunset Ember</option>
+            <option value="aurora">Ocean Aurora</option>
+          </select>
+        </div>
+
+        <div class="vm-mini-stats">
+          <div class="mini-row"><span>Players Online</span><strong id="side-players">0</strong></div>
+          <div class="mini-row"><span>Host CPU</span><strong id="side-cpu">0%</strong></div>
+          <div class="mini-row"><span>Host RAM</span><strong id="side-ram">0 / 0 GB</strong></div>
+          <div class="mini-row"><span>Disk Free</span><strong id="side-disk">0 GB</strong></div>
+          <div class="progress-track">
+            <div id="side-disk-bar" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div class="user-bar">
+          <div class="user-bar-info">
+            <strong id="current-user-label" class="user-name-trunc">admin</strong>
+            <span id="current-role-badge" class="badge neutral">admin</span>
+          </div>
+          <div class="row-gap" style="gap:4px">
+            <button id="open-2fa-modal-btn" class="btn ghost xs" title="Two-Factor Authentication (TOTP)">2FA</button>
+            <button id="open-pw-modal-btn" class="btn ghost xs" title="Change Password">Key</button>
+            <button id="logout-btn" class="btn ghost xs">Logout</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <div id="low-disk-banner" class="alert warn banner hidden"></div>
+
+      <!-- View: Servers Dashboard -->
+      <section id="view-servers" class="view-section">
+        <header class="page-header">
+          <div>
+            <h1>Game Servers</h1>
+            <p class="muted">Deploy Palworld or Minecraft (Paper, Purpur, Fabric, NeoForge, Forge, Vanilla &amp; Modpacks).</p>
+          </div>
+          <div class="row-gap">
+            <div class="segmented" role="group" aria-label="Servers View Mode">
+              <button type="button" id="srv-view-cards-btn" class="seg-btn active">Cards</button>
+              <button type="button" id="srv-view-detailed-btn" class="seg-btn">Detailed</button>
+            </div>
+            <div class="row-gap admin-only-flex">
+              <button id="goto-modpacks-btn" class="btn ghost">Upload / Discover</button>
+              <button id="open-create-modal-btn" class="btn primary">+ Create Server</button>
+            </div>
+          </div>
+        </header>
+
+        <div class="stat-strip">
+          <div id="dash-cpu-pill" class="stat-pill clickable" title="Click to toggle live CPU & RAM graph">
+            <span class="muted">Host CPU <small>(graph)</small></span>
+            <strong id="dash-cpu">0%</strong>
+          </div>
+          <div id="dash-ram-pill" class="stat-pill clickable" title="Click to toggle live CPU & RAM graph">
+            <span class="muted">Host RAM <small>(graph)</small></span>
+            <strong id="dash-ram">0 / 0 GB</strong>
+          </div>
+          <div class="stat-pill"><span class="muted">Active / Players</span><strong id="dash-active-srvs">0 online &bull; 0 players</strong></div>
+          <div class="stat-pill"><span class="muted">Storage Free</span><strong id="dash-disk">0 GB</strong></div>
+          <div class="stat-pill"><span class="muted">Public Address</span><strong id="dash-tunnel" class="trunc-text">Stopped</strong></div>
+        </div>
+
+        <div id="dash-perf-chart-card" class="card chart-card hidden">
+          <div class="card-head">
+            <div>
+              <h3 style="margin:0">Live Host Resource Usage</h3>
+              <div id="dash-perf-legend" class="muted sm-text">Collecting 4s samples...</div>
+            </div>
+            <div class="row-gap">
+              <div class="segmented">
+                <button type="button" id="chart-mode-both" class="seg-btn active">CPU &amp; RAM</button>
+                <button type="button" id="chart-mode-cpu" class="seg-btn">CPU Only</button>
+                <button type="button" id="chart-mode-ram" class="seg-btn">RAM Only</button>
+              </div>
+              <button type="button" id="close-perf-chart-btn" class="btn ghost xs">&times;</button>
+            </div>
+          </div>
+          <svg id="dash-perf-svg" class="chart-svg" viewBox="0 0 600 170"></svg>
+        </div>
+
+        <div class="toolbar-row" id="servers-filter-bar">
+          <input id="srv-search-input" type="text" placeholder="Filter servers by name, software, version, or port..." style="flex:2;min-width:200px" />
+          <select id="srv-status-filter" style="max-width:170px">
+            <option value="">All Statuses</option>
+            <option value="online">Online / Running</option>
+            <option value="offline">Offline</option>
+            <option value="error">Needs Attention</option>
+          </select>
+          <div class="row-gap admin-only-flex">
+            <button type="button" id="bulk-start-btn" class="btn ghost sm" title="Start all stopped servers">Start All</button>
+            <button type="button" id="bulk-stop-btn" class="btn danger sm" title="Gracefully stop all running servers">Stop All</button>
+          </div>
+        </div>
+
+        <div id="servers-grid" class="servers-grid"></div>
+      </section>
+
+      <!-- View: Discover & Import -->
+      <section id="view-modpacks" class="view-section hidden">
+        <header class="page-header">
+          <div>
+            <h1>Upload &amp; Discover</h1>
+            <p class="muted">Upload or import a Palworld or Minecraft server archive/folder, or browse Modrinth &amp; CurseForge catalogs.</p>
+          </div>
+        </header>
+
+        <div class="tab-bar">
+          <button class="mp-tab-btn tab-btn active" data-mptab="upload">Upload / Import</button>
+          <button class="mp-tab-btn tab-btn" data-mptab="modrinth">Discover (Modrinth)</button>
+          <button class="mp-tab-btn tab-btn" data-mptab="curseforge">CurseForge Catalog</button>
+        </div>
+
+        <!-- Full Modrinth Browser -->
+        <div id="mptab-modrinth" class="mp-tab-panel hidden">
+          <div class="card">
+            <div class="type-pills" id="mr-type-pills">
+              <button type="button" class="type-pill active" data-ptype="mod">Mods</button>
+              <button type="button" class="type-pill" data-ptype="resourcepack">Resource Packs</button>
+              <button type="button" class="type-pill" data-ptype="datapack">Data Packs</button>
+              <button type="button" class="type-pill" data-ptype="shader">Shaders</button>
+              <button type="button" class="type-pill" data-ptype="modpack">Modpacks</button>
+              <button type="button" class="type-pill" data-ptype="plugin">Plugins</button>
+              <button type="button" class="type-pill" data-ptype="minecraft_java_server">Servers</button>
+            </div>
+
+            <form id="mr-discover-form" class="search-row wrap" style="margin-bottom:12px">
+              <input id="mr-q" type="text" placeholder="Search Modrinth..." style="flex:2;min-width:220px" />
+              <select id="mr-sort" style="max-width:170px">
+                <option value="downloads">Sort: Downloads</option>
+                <option value="relevance">Sort: Relevance</option>
+                <option value="follows">Sort: Follows</option>
+                <option value="updated">Sort: Last Updated</option>
+                <option value="newest">Sort: Newest</option>
+              </select>
+              <button type="submit" class="btn primary">Search</button>
+            </form>
+
+            <div class="filter-bar">
+              <select id="mr-version"><option value="">All MC Versions</option></select>
+              <select id="mr-loader"><option value="">All Loaders</option></select>
+              <select id="mr-category"><option value="">All Categories</option></select>
+              <select id="mr-env">
+                <option value="">Any Environment</option>
+                <option value="server">Server-side (Optional/Req)</option>
+                <option value="server_required">Required on Server</option>
+                <option value="client">Client-side</option>
+                <option value="both">Client &amp; Server</option>
+              </select>
+              <label class="check-row" style="margin:0;white-space:nowrap">
+                <input id="mr-opensource" type="checkbox" />
+                <span>Open Source</span>
+              </label>
+            </div>
+
+            <div class="mini-row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
+              <span id="mr-total-label" class="muted sm-text"></span>
+              <div class="row-gap">
+                <div class="segmented" aria-label="Modrinth View Mode">
+                  <button type="button" id="mr-view-grid" class="seg-btn active">Grid</button>
+                  <button type="button" id="mr-view-pictures" class="seg-btn">Pictures</button>
+                  <button type="button" id="mr-view-list" class="seg-btn">List</button>
+                </div>
+                <button type="button" id="mr-prev-btn" class="btn ghost xs" disabled>&larr; Prev</button>
+                <span id="mr-page-label" class="muted sm-text">Page 1</span>
+                <button type="button" id="mr-next-btn" class="btn ghost xs">Next &rarr;</button>
+              </div>
+            </div>
+
+            <div id="mr-results" class="browse-grid"></div>
+          </div>
+        </div>
+
+        <!-- CurseForge Full Catalog -->
+        <div id="mptab-curseforge" class="mp-tab-panel hidden">
+          <div id="cf-key-missing-alert" class="alert warn hidden">
+            CurseForge API key not set or invalid. <button type="button" class="btn ghost xs" id="jump-to-settings-btn">Open Settings</button> to paste a valid key from <code>console.curseforge.com</code>, or use <strong>Upload / Import</strong> to upload a Server Pack ZIP directly!
+          </div>
+          <div class="card">
+            <div class="type-pills" id="cf-type-pills">
+              <button type="button" class="type-pill active" data-classid="4471">Modpacks</button>
+              <button type="button" class="type-pill" data-classid="6">Mods</button>
+              <button type="button" class="type-pill" data-classid="12">Resource Packs</button>
+              <button type="button" class="type-pill" data-classid="6552">Shaders</button>
+              <button type="button" class="type-pill" data-classid="6945">Data Packs</button>
+              <button type="button" class="type-pill" data-classid="5">Plugins</button>
+              <button type="button" class="type-pill" data-classid="17">Worlds</button>
+            </div>
+
+            <form id="mp-cf-form" class="search-row wrap" style="margin-bottom:12px">
+              <input id="mp-cf-q" type="text" placeholder="Search CurseForge (e.g. All the Mods 11, DawnCraft, JEI)..." style="flex:2;min-width:220px" />
+              <select id="mp-cf-sort" style="max-width:190px">
+                <option value="2">Sort: Popularity</option>
+                <option value="6">Sort: Total Downloads</option>
+                <option value="3">Sort: Last Updated</option>
+                <option value="1">Sort: Featured</option>
+                <option value="4">Sort: Name</option>
+              </select>
+              <button type="submit" class="btn primary">Search CurseForge</button>
+            </form>
+
+            <div class="filter-bar">
+              <select id="mp-cf-version"><option value="">All MC Versions</option></select>
+              <select id="mp-cf-loader">
+                <option value="">All Loaders</option>
+                <option value="neoforge">NeoForge</option>
+                <option value="forge">Forge</option>
+                <option value="fabric">Fabric</option>
+              </select>
+              <select id="mp-cf-category"><option value="0">All Categories</option></select>
+            </div>
+
+            <div class="mini-row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
+              <span id="cf-total-label" class="muted sm-text"></span>
+              <div class="row-gap">
+                <div class="segmented" aria-label="CurseForge View Mode">
+                  <button type="button" id="cf-view-grid" class="seg-btn active">Grid</button>
+                  <button type="button" id="cf-view-pictures" class="seg-btn">Pictures</button>
+                  <button type="button" id="cf-view-list" class="seg-btn">List</button>
+                </div>
+                <button type="button" id="cf-prev-btn" class="btn ghost xs" disabled>&larr; Prev</button>
+                <span id="cf-page-label" class="muted sm-text">Page 1</span>
+                <button type="button" id="cf-next-btn" class="btn ghost xs">Next &rarr;</button>
+              </div>
+            </div>
+
+            <div id="mp-cf-results" class="browse-grid"></div>
+          </div>
+        </div>
+
+        <!-- Upload / URL / Local Folder Import -->
+        <div id="mptab-upload" class="mp-tab-panel">
+          <div class="card">
+            <h3>Upload Server Archive (.zip / .tar.gz / .mrpack / .jar) or Import from URL</h3>
+            <p id="imp-archive-desc" class="muted sm-text">Drop a Palworld server archive or backup (<code>.zip</code> / <code>.tar.gz</code> — save-only backups auto-install Palworld binaries), a CurseForge/ATM Server Pack, a Modrinth <code>.mrpack</code>, or a custom JAR.</p>
+
+            <form id="import-archive-form">
+              <div class="two-col">
+                <label><span>Server Name</span><input id="imp-name" type="text" required maxlength="48" placeholder="My Game Server" /></label>
+                <label><span>Server Type</span>
+                  <select id="imp-software">
+                    <option value="auto" selected>Auto-Detect (Palworld / Minecraft)</option>
+                    <option value="palworld">Palworld Dedicated Server (UDP 8211)</option>
+                    <option value="minecraft">Minecraft Server / Modpack</option>
+                  </select>
+                </label>
+              </div>
+              <div class="two-col">
+                <label><span>Server Port</span><input id="imp-port" type="number" min="1024" max="65535" value="25565" required /></label>
+                <label><span>Memory: <strong id="imp-ram-label">8192 MB (8.0 GB)</strong></span><input id="imp-ram" type="range" min="1024" max="16384" step="512" value="8192" /></label>
+              </div>
+
+              <label id="imp-java-wrap"><span>Default Java Version (Minecraft)</span>
+                <select id="imp-java">
+                  <option value="25" selected>Java 25 (MC 26.x / ATM 11)</option>
+                  <option value="21">Java 21 (MC 1.20.5 – 1.21.x)</option>
+                  <option value="17">Java 17 (MC 1.18 – 1.20.4)</option>
+                  <option value="8">Java 8 (MC 1.7.10 – 1.16.5)</option>
+                </select>
+              </label>
+
+              <div id="imp-dropzone" class="dropzone">
+                <input id="imp-file-input" type="file" accept=".zip,.tar.gz,.tgz,.mrpack,.jar" hidden />
+                <div class="dropzone-title" id="imp-file-label">Drag &amp; drop a .zip, .tar.gz, .tgz, .mrpack, or .jar here — or click to browse</div>
+                <div class="muted sm-text">Supports Palworld server/save archives, Minecraft packs &amp; backups up to 1.5 GB</div>
+              </div>
+
+              <label style="margin-top:14px"><span>Or paste a Direct Download URL</span><input id="imp-url" type="url" placeholder="https://example.com/server-archive.zip" /></label>
+              <label id="imp-online-wrap" class="check-row"><input id="imp-online-mode" type="checkbox" checked /><span>Online Mode (Mojang authentication)</span></label>
+              <label id="imp-eula-wrap" class="check-row"><input id="imp-eula" type="checkbox" required /><span>I accept the <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer">Minecraft EULA</a> (required for Minecraft)</span></label>
+
+              <div id="imp-progress-wrap" class="hidden" style="margin-bottom:12px">
+                <div class="mini-row"><span>Uploading archive...</span><strong id="imp-progress-pct">0%</strong></div>
+                <div class="progress-track lg"><div id="imp-progress-bar" class="progress-fill" style="width:0%"></div></div>
+              </div>
+
+              <div id="imp-error" class="alert error hidden"></div>
+              <button id="imp-submit-btn" type="submit" class="btn primary">Import &amp; Create Server</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Import Existing Local Server Folder (On This Host)</h3>
+            <p class="muted sm-text">Best for multi-GB existing Palworld or SteamCMD server folders (<code>/path/to/PalServer</code>) without needing to compress or upload over HTTP.</p>
+            <form id="import-local-form">
+              <label><span>Source Directory Path on Host</span><input id="impl-path" type="text" required placeholder="/home/user/Steam/steamapps/common/PalServer" /></label>
+              <div class="two-col">
+                <label><span>Server Name</span><input id="impl-name" type="text" required maxlength="48" placeholder="Imported Palworld Server" /></label>
+                <label><span>Server Type</span>
+                  <select id="impl-software">
+                    <option value="palworld" selected>Palworld Dedicated Server (UDP 8211)</option>
+                    <option value="auto">Auto-Detect (Palworld / Minecraft)</option>
+                    <option value="minecraft">Minecraft Server</option>
+                  </select>
+                </label>
+              </div>
+              <div class="two-col">
+                <label><span>Server Port</span><input id="impl-port" type="number" min="1024" max="65535" value="8211" required /></label>
+                <label><span>Memory: <strong id="impl-ram-label">8192 MB (8.0 GB)</strong></span><input id="impl-ram" type="range" min="1024" max="16384" step="512" value="8192" /></label>
+              </div>
+              <div id="impl-error" class="alert error hidden"></div>
+              <button id="impl-submit-btn" type="submit" class="btn primary">Copy &amp; Import Local Folder</button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- View: Single Server Control -->
+      <section id="view-server-detail" class="view-section hidden">
+        <div class="breadcrumb-row">
+          <button id="back-to-servers-btn" class="btn ghost sm">&larr; All Servers</button>
+        </div>
+
+        <div class="hero-card">
+          <div class="hero-left">
+            <div class="hero-title-wrap">
+              <div id="srv-hero-icon" class="srv-icon-lg-box">MC</div>
+              <div>
+                <div class="title-line">
+                  <h1 id="srv-title">Server</h1>
+                  <span id="srv-status-badge" class="badge offline">offline</span>
+                  <span id="srv-software-badge" class="badge neutral">paper</span>
+                </div>
+                <div class="address-pills">
+                  <div class="addr-pill">
+                    <span class="addr-label">Public:</span>
+                    <code id="srv-public-addr">Not linked yet</code>
+                    <button id="copy-public-btn" class="btn ghost xs">Copy</button>
+                    <button id="srv-quick-bore-btn" class="btn primary xs admin-only">Expose</button>
+                    <button id="srv-quick-udp-btn" class="btn primary xs admin-only hidden">UDP Access</button>
+                  </div>
+                  <div class="addr-pill">
+                    <span class="addr-label">LAN:</span>
+                    <code id="srv-lan-addr">127.0.0.1:25565</code>
+                    <button id="copy-lan-btn" class="btn ghost xs">Copy</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-actions">
+            <button id="srv-start-btn" class="btn primary">Start</button>
+            <button id="srv-restart-btn" class="btn warn">Restart</button>
+            <button id="srv-stop-btn" class="btn danger">Stop</button>
+            <button id="srv-kill-btn" class="btn ghost danger-text">Kill</button>
+            <button id="srv-repair-btn" class="btn warn hidden">Retry Install</button>
+            <button id="srv-delete-btn" class="btn ghost danger-text">Delete</button>
+          </div>
+        </div>
+
+        <div id="srv-install-err-banner" class="alert error hidden"></div>
+
+        <div class="stat-strip">
+          <div class="stat-pill">
+            <span class="muted">RAM Used</span>
+            <strong id="srv-ram-stat">0 / 4096 MB</strong>
+            <div class="progress-track" style="margin-top:4px"><div id="srv-ram-bar" class="progress-fill" style="width:0%"></div></div>
+          </div>
+          <div class="stat-pill"><span class="muted">Process CPU</span><strong id="srv-cpu-stat">0%</strong></div>
+          <div class="stat-pill"><span id="srv-players-label" class="muted">Players / Ping</span><strong id="srv-players-stat">0 / 20</strong></div>
+          <div class="stat-pill"><span class="muted">Uptime</span><strong id="srv-uptime-stat">--</strong></div>
+          <div class="stat-pill"><span id="srv-disk-label" class="muted">Disk &amp; Runtime</span><strong id="srv-disk-stat">0 MB &bull; Java 21</strong></div>
+        </div>
+
+        <div class="tab-bar">
+          <button class="tab-btn active" data-tab="console" id="tab-btn-console">Console</button>
+          <button class="tab-btn" data-tab="addons" id="tab-btn-addons">Mods / Plugins</button>
+          <button class="tab-btn" data-tab="worlds" id="tab-btn-worlds">Worlds</button>
+          <button class="tab-btn" data-tab="properties" id="tab-btn-properties">Properties</button>
+          <button class="tab-btn" data-tab="players" id="tab-btn-players">Players</button>
+          <button class="tab-btn" data-tab="schedules" id="tab-btn-schedules">Schedules</button>
+          <button class="tab-btn" data-tab="backups" id="tab-btn-backups">Backups</button>
+          <button class="tab-btn" data-tab="files" id="tab-btn-files">Files</button>
+          <button class="tab-btn" data-tab="metrics" id="tab-btn-metrics">Metrics</button>
+          <button class="tab-btn" data-tab="ai" id="tab-btn-ai">AI Helper</button>
+          <button class="tab-btn" data-tab="srvsettings" id="tab-btn-srvsettings">Settings</button>
+        </div>
+
+        <!-- Tab: Console -->
+        <div id="tab-console" class="tab-panel">
+          <div class="console-toolbar wrap">
+            <div class="conn-indicator">
+              <span id="console-conn-dot" class="conn-dot"></span>
+              <span id="console-conn-label" class="muted sm-text">Connecting...</span>
+            </div>
+            <input id="console-filter-input" type="text" placeholder="Filter console output..." style="flex:1;min-width:180px" />
+            <div class="segmented" aria-label="Log Level Filter">
+              <button type="button" id="console-lvl-all" class="seg-btn active">All</button>
+              <button type="button" id="console-lvl-err" class="seg-btn">Errors</button>
+              <button type="button" id="console-lvl-warn" class="seg-btn">Warnings</button>
+              <button type="button" id="console-lvl-chat" class="seg-btn">Players</button>
+            </div>
+            <label class="check-row" style="margin:0;white-space:nowrap">
+              <input id="console-autoscroll" type="checkbox" checked />
+              <span>Auto-scroll</span>
+            </label>
+            <button type="button" id="console-clear-btn" class="btn ghost xs">Clear</button>
+            <button type="button" id="console-share-btn" class="btn ghost xs" title="Share active server log to mclo.gs (IPs auto-redacted)">Share mclo.gs</button>
+            <a id="console-download-btn" href="#" class="btn ghost xs">Download Log</a>
+          </div>
+          <div class="console-box" id="srv-console-output"></div>
+          <div id="console-shortcuts-row" class="quick-chips"></div>
+          <div id="console-recent-row" class="quick-chips hidden"></div>
+          <form id="console-cmd-form" class="cmd-row">
+            <input id="console-cmd-input" type="text" placeholder="Type server command (Up/Down for history, Tab to autocomplete)..." autocomplete="off" />
+            <button type="submit" class="btn primary">Send</button>
+            <button type="button" id="edit-shortcuts-btn" class="btn ghost sm admin-only">Edit Shortcuts</button>
+          </form>
+
+          <div id="crash-reports-card" class="card" style="margin-top:14px">
+            <div class="card-head" style="margin-bottom:6px">
+              <div class="row-gap">
+                <h3 style="margin:0">Crash Reports</h3>
+                <span id="crash-reports-count" class="badge neutral">0</span>
+              </div>
+              <button type="button" id="refresh-crashes-btn" class="btn ghost xs">Refresh</button>
+            </div>
+            <div id="crash-reports-list" class="list-stack" style="margin-top:6px"></div>
+          </div>
+
+          <div id="archived-logs-card" class="card" style="margin-top:14px">
+            <div class="card-head" style="margin-bottom:8px">
+              <div>
+                <h3 style="margin:0">Archived Log Viewer &amp; Cross-Archive Search</h3>
+                <p id="alog-subtitle" class="muted sm-text" style="margin:2px 0 0">Inspect or search across <code>latest.log</code> and compressed <code>*.log.gz</code> archives.</p>
+              </div>
+              <div class="row-gap">
+                <select id="alog-file-select" style="min-width:210px"></select>
+                <button type="button" id="alog-refresh-btn" class="btn ghost xs">Load File</button>
+                <a id="alog-download-btn" href="#" class="btn ghost xs">Download</a>
+              </div>
+            </div>
+            <form id="alog-search-form" class="search-row wrap" style="margin-bottom:10px">
+              <input id="alog-search-input" type="text" placeholder="Search errors, player names, UUIDs, or stack traces across all logs..." style="flex:2;min-width:220px" />
+              <select id="alog-level-select" style="width:140px">
+                <option value="">Any Level</option>
+                <option value="error">Errors Only</option>
+                <option value="warn">Warnings</option>
+                <option value="chat">Players / Chat</option>
+              </select>
+              <button type="submit" id="alog-search-btn" class="btn primary sm">Search All Logs</button>
+            </form>
+            <div id="alog-search-results" class="list-stack hidden" style="margin-bottom:10px;max-height:220px;overflow-y:auto"></div>
+            <div id="alog-viewer" class="console-box compact" style="margin-bottom:0"></div>
+          </div>
+        </div>
+
+        <!-- Tab: Addons -->
+        <div id="tab-addons" class="tab-panel hidden">
+          <div class="split-panel">
+            <div class="card" id="mc-addons-browser-card">
+              <div class="card-head">
+                <h3 id="modrinth-heading">Browse &amp; Install</h3>
+                <div class="row-gap">
+                  <button type="button" class="btn ghost xs active-source" id="src-modrinth-btn">Modrinth</button>
+                  <button type="button" class="btn ghost xs" id="src-curseforge-btn">CurseForge</button>
+                  <div class="segmented" aria-label="Addons View Mode">
+                    <button type="button" id="addon-view-grid" class="seg-btn active">Grid</button>
+                    <button type="button" id="addon-view-pictures" class="seg-btn">Pictures</button>
+                    <button type="button" id="addon-view-list" class="seg-btn">List</button>
+                  </div>
+                  <label class="btn primary xs upload-btn" style="margin:0">
+                    Upload .jar
+                    <input id="addon-upload-input" type="file" accept=".jar" multiple hidden />
+                  </label>
+                </div>
+              </div>
+
+              <form id="addon-search-form" class="search-row" style="margin-bottom:8px">
+                <input id="addon-query" type="text" placeholder="Search or browse popular..." />
+                <button type="submit" class="btn primary">Search</button>
+              </form>
+
+              <div id="addon-modrinth-filters" class="filter-bar" style="margin-bottom:8px">
+                <select id="addon-ptype">
+                  <option value="">Server Default (Mods/Plugins)</option>
+                  <option value="datapack">Data Packs</option>
+                  <option value="resourcepack">Resource Packs</option>
+                  <option value="shader">Shaders</option>
+                </select>
+                <select id="addon-sort">
+                  <option value="downloads">Downloads</option>
+                  <option value="updated">Updated</option>
+                  <option value="follows">Follows</option>
+                  <option value="newest">Newest</option>
+                  <option value="relevance">Relevance</option>
+                </select>
+                <select id="addon-category"><option value="">All Categories</option></select>
+                <select id="addon-env">
+                  <option value="">Any Env</option>
+                  <option value="server">Server-side</option>
+                  <option value="server_required">Required on Server</option>
+                  <option value="client">Client-side</option>
+                </select>
+              </div>
+              <label class="check-row sm-text" id="addon-auto-deps-wrap" style="margin:0 0 8px">
+                <input id="addon-auto-deps" type="checkbox" checked />
+                <span>Auto-install required Modrinth dependencies</span>
+              </label>
+
+              <div id="addon-curseforge-filters" class="filter-bar hidden" style="margin-bottom:8px">
+                <select id="addon-cf-class">
+                  <option value="6">Mods</option>
+                  <option value="5">Plugins</option>
+                  <option value="12">Resource Packs</option>
+                  <option value="6552">Shaders</option>
+                  <option value="6945">Data Packs</option>
+                </select>
+                <select id="addon-cf-sort">
+                  <option value="2">Popularity</option>
+                  <option value="6">Total Downloads</option>
+                  <option value="3">Last Updated</option>
+                  <option value="4">Name</option>
+                </select>
+                <select id="addon-cf-category"><option value="0">All Categories</option></select>
+              </div>
+
+              <div id="addon-search-results" class="browse-grid"></div>
+              <div class="row-gap" style="margin-top:10px;justify-content:center">
+                <button type="button" id="addon-load-more-btn" class="btn ghost sm hidden">Load More</button>
+              </div>
+            </div>
+
+            <div class="card hidden" id="palworld-mods-card">
+              <div class="card-head">
+                <div>
+                  <h3 style="margin:0">Add Palworld Server Mods</h3>
+                  <p class="muted sm-text" style="margin:2px 0 0">Install Unreal <code>.pak</code>, <code>.utoc</code>, <code>.ucas</code> files or mod <code>.zip</code> archives into <code>Pal/Content/Paks/</code>.</p>
+                </div>
+              </div>
+              <label>
+                <span>Install Destination</span>
+                <select id="palmod-target">
+                  <option value="~mods">Standard Pak Mods (Pal/Content/Paks/~mods/)</option>
+                  <option value="LogicMods">Blueprint / UE4SS LogicMods (Pal/Content/Paks/LogicMods/)</option>
+                </select>
+              </label>
+              <div id="palmod-dropzone" class="dropzone" style="margin-bottom:12px">
+                <input id="palmod-upload-input" type="file" accept=".pak,.utoc,.ucas,.zip" multiple hidden />
+                <div class="dropzone-title">Drag &amp; drop Palworld <code>.pak</code> / <code>.zip</code> mod files here — or click to upload</div>
+                <div class="muted sm-text">Stop the server before installing/toggling mods; zip archives auto-extract <code>.pak</code>/<code>.utoc</code>/<code>.ucas</code> files.</div>
+              </div>
+              <form id="palmod-url-form" class="search-row" style="margin-bottom:10px">
+                <input id="palmod-url-input" type="url" placeholder="https://example.com/mymod.pak or mod.zip" required />
+                <button type="submit" id="palmod-url-btn" class="btn primary">Install URL</button>
+              </form>
+              <p class="muted sm-text" style="margin:0">Note: Client-required Paks (new items/Pals/UI) must also be installed by players joining your server, while server-side balance/stat Paks work automatically.</p>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3 id="installed-addons-heading">Installed</h3>
+                <div class="row-gap">
+                  <button type="button" id="check-addon-updates-btn" class="btn ghost xs">Check Updates</button>
+                  <a id="download-all-addons-btn" href="#" class="btn primary xs hidden">Download All (.zip)</a>
+                  <button id="refresh-addons-btn" class="btn ghost xs">Refresh</button>
+                </div>
+              </div>
+              <div id="addon-updates-banner" class="alert warn hidden"></div>
+              <input id="installed-addons-filter" type="text" placeholder="Filter installed files..." style="margin-bottom:8px" />
+              <div id="installed-addons-list" class="list-stack"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Worlds Manager (Apex / Aternos Style) -->
+        <div id="tab-worlds" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3 id="worlds-card-title" style="margin:0">World Manager &amp; Dimensions</h3>
+                <p class="muted sm-text" style="margin:4px 0 0">Active world: <code id="worlds-active-name">world</code> <span id="worlds-seed-label" class="muted"></span></p>
+              </div>
+              <button type="button" id="refresh-worlds-btn" class="btn ghost xs">Refresh</button>
+            </div>
+
+            <div id="worlds-reset-row" class="row-gap admin-only-flex" style="margin-bottom:12px">
+              <span id="worlds-reset-label" class="muted sm-text">Selective Reset (stop server first):</span>
+              <button type="button" class="btn warn xs mc-dim-btn" data-action="reset-dim" data-dim="nether">Reset Nether Only</button>
+              <button type="button" class="btn warn xs mc-dim-btn" data-action="reset-dim" data-dim="end">Reset End Only</button>
+              <button type="button" class="btn danger xs mc-dim-btn" data-action="reset-dim" data-dim="overworld">Reset Overworld</button>
+              <button type="button" id="worlds-reset-all-btn" class="btn danger xs" data-action="reset-dim" data-dim="all">Reset All Dimensions</button>
+            </div>
+
+            <div id="worlds-list" class="list-stack"></div>
+          </div>
+
+          <div class="card admin-only">
+            <h3 id="world-upload-title">Upload Custom World (.zip)</h3>
+            <p id="world-upload-desc" class="muted sm-text">Upload a zipped singleplayer save or downloaded Minecraft world (auto-detects nested <code>level.dat</code> folders). Stop the server before uploading.</p>
+            <form id="world-upload-form">
+              <div class="two-col">
+                <label><span id="world-upload-name-label">World Folder Name</span><input id="world-upload-name" type="text" required maxlength="40" placeholder="my_survival_world" /></label>
+                <label class="check-row" style="align-self:end;margin-bottom:18px">
+                  <input id="world-upload-active" type="checkbox" checked />
+                  <span id="world-upload-active-label">Set as active world (<code>level-name</code>)</span>
+                </label>
+              </div>
+              <div id="world-dropzone" class="dropzone" style="margin-bottom:12px">
+                <input id="world-upload-input" type="file" accept=".zip" hidden />
+                <div class="dropzone-title" id="world-file-label">Drag &amp; drop a world .zip here — or click to browse</div>
+                <div id="world-file-hint" class="muted sm-text">Supports zipped singleplayer saves up to 1.5 GB</div>
+              </div>
+              <div id="world-upload-progress-wrap" class="hidden" style="margin-bottom:12px">
+                <div class="mini-row"><span id="world-upload-progress-label">Uploading world archive...</span><strong id="world-upload-progress-pct">0%</strong></div>
+                <div class="progress-track lg"><div id="world-upload-progress-bar" class="progress-fill" style="width:0%"></div></div>
+              </div>
+              <button type="submit" id="world-upload-btn" class="btn primary">Upload &amp; Extract World</button>
+            </form>
+          </div>
+        </div>
+
+        <!-- Tab: Properties -->
+        <div id="tab-properties" class="tab-panel hidden">
+          <div id="quick-configs-card" class="card">
+            <div class="card-head" style="margin-bottom:8px">
+              <div>
+                <h3 style="margin:0">Quick Config Files</h3>
+                <p id="quick-configs-desc" class="muted sm-text" style="margin:2px 0 0">One-click editor for Paper, Purpur, Spigot, Bukkit, and JVM configs on disk.</p>
+              </div>
+            </div>
+            <div id="quick-configs-bar" class="quick-chips" style="margin-bottom:0"></div>
+          </div>
+
+          <div id="palworld-presets-card" class="card hidden">
+            <div class="card-head" style="margin-bottom:8px">
+              <div>
+                <h3 style="margin:0">Palworld Gameplay Presets &amp; REST API</h3>
+                <p class="muted sm-text" style="margin:2px 0 0">Apply 1-click difficulty/rate presets to the settings below (click Save Properties to apply) or inspect loopback REST details.</p>
+              </div>
+              <button type="button" id="pal-copy-admin-pw-btn" class="btn ghost xs">Copy Admin Password</button>
+            </div>
+            <div class="quick-chips" style="margin-bottom:8px">
+              <button type="button" class="chip" data-action="pal-preset" data-preset="casual">Casual</button>
+              <button type="button" class="chip" data-action="pal-preset" data-preset="normal">Normal</button>
+              <button type="button" class="chip" data-action="pal-preset" data-preset="hard">Hard</button>
+              <button type="button" class="chip" data-action="pal-preset" data-preset="coop">Co-op Boosted</button>
+              <button type="button" class="chip" data-action="pal-preset" data-preset="instant_boost">Instant Hatch &amp; 2x</button>
+              <button type="button" class="chip" data-action="pal-preset" data-preset="pvp">PvP Arena</button>
+            </div>
+            <div id="pal-rest-info" class="muted sm-text"></div>
+          </div>
+
+          <div id="motd-designer-card" class="card">
+            <div class="card-head" style="margin-bottom:10px">
+              <div>
+                <h3 style="margin:0">Visual Minecraft MOTD Designer</h3>
+                <p class="muted sm-text" style="margin:2px 0 0">Click color or format swatches to style your 2-line server list banner (syncs directly to <code>motd</code> below).</p>
+              </div>
+              <button type="button" id="motd-clear-btn" class="btn ghost xs">Reset Formatting</button>
+            </div>
+            <div class="motd-mc-preview" id="motd-preview-box">
+              <div id="motd-preview-icon" class="motd-mc-icon">MC</div>
+              <div class="motd-mc-body">
+                <div class="motd-mc-top">
+                  <strong id="motd-preview-name">Minecraft Server</strong>
+                  <span class="motd-mc-status"><span>0/20</span><span class="mc-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></span>
+                </div>
+                <div id="motd-preview-lines" class="motd-mc-lines"></div>
+              </div>
+            </div>
+            <div id="motd-swatches" class="motd-swatches">
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;0" style="background:#000000" title="Black (&amp;0)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;1" style="background:#0000aa" title="Dark Blue (&amp;1)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;2" style="background:#00aa00" title="Dark Green (&amp;2)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;3" style="background:#00aaaa" title="Dark Aqua (&amp;3)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;4" style="background:#aa0000" title="Dark Red (&amp;4)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;5" style="background:#aa00aa" title="Dark Purple (&amp;5)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;6" style="background:#ffaa00" title="Gold (&amp;6)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;7" style="background:#aaaaaa" title="Gray (&amp;7)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;8" style="background:#555555" title="Dark Gray (&amp;8)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;9" style="background:#5555ff" title="Blue (&amp;9)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;a" style="background:#55ff55" title="Green (&amp;a)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;b" style="background:#55ffff" title="Aqua (&amp;b)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;c" style="background:#ff5555" title="Red (&amp;c)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;d" style="background:#ff55ff" title="Light Purple (&amp;d)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;e" style="background:#ffff55" title="Yellow (&amp;e)"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;f" style="background:#ffffff" title="White (&amp;f)"></button>
+              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;l"><strong>B</strong></button>
+              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;o"><em>I</em></button>
+              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;n"><u>U</u></button>
+              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;m"><s>S</s></button>
+              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;r">Reset</button>
+            </div>
+            <div class="two-col" style="margin-top:8px">
+              <label style="margin-bottom:0"><span>MOTD Line 1</span><input id="motd-line-1" type="text" placeholder="&amp;a&amp;lMy Survival Server &amp;7- 1.21" /></label>
+              <label style="margin-bottom:0"><span>MOTD Line 2</span><input id="motd-line-2" type="text" placeholder="&amp;bHosted on Crafty Neko!" /></label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3 id="props-card-title" style="margin:0">server.properties</h3>
+                <p id="props-card-subtitle" class="muted sm-text" style="margin:2px 0 0">Changes apply after restarting the server.</p>
+              </div>
+              <div class="row-gap">
+                <span id="props-changes-badge" class="badge warn hidden">0 pending</span>
+                <input id="props-search-input" type="text" placeholder="Filter properties (e.g. egg, xp, stamina, raid)..." style="width:230px" />
+                <button id="toggle-raw-props-btn" class="btn ghost sm">Raw Mode</button>
+                <button id="save-props-btn" class="btn primary sm">Save Properties</button>
+              </div>
+            </div>
+            <div id="props-cat-bar" class="quick-chips hidden" style="margin-bottom:12px"></div>
+            <div id="props-form-grid" class="props-grid"></div>
+            <textarea id="props-raw-editor" class="code-editor hidden" spellcheck="false"></textarea>
+          </div>
+        </div>
+
+        <!-- Tab: Players -->
+        <div id="tab-players" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head">
+              <h3>Online Players (<span id="players-online-count">0</span>)</h3>
+            </div>
+            <div id="players-online-list" class="list-stack"></div>
+          </div>
+          <div class="card">
+            <h3>Quick Player Action</h3>
+            <form id="player-action-form" class="player-action-row">
+              <input id="player-name-input" type="text" placeholder="Minecraft username" required pattern="[A-Za-z0-9_]{1,32}" />
+              <select id="player-action-select">
+                <option value="op">Make Operator (OP)</option>
+                <option value="deop">Remove OP</option>
+                <option value="whitelist_add">Whitelist Add</option>
+                <option value="whitelist_remove">Whitelist Remove</option>
+                <option value="gamemode_survival">Gamemode: Survival</option>
+                <option value="gamemode_creative">Gamemode: Creative</option>
+                <option value="gamemode_spectator">Gamemode: Spectator</option>
+                <option value="kick">Kick</option>
+                <option value="ban">Ban</option>
+                <option value="pardon">Unban (Pardon)</option>
+              </select>
+              <input id="player-reason-input" type="text" placeholder="Reason (optional)" />
+              <button type="submit" class="btn primary">Run</button>
+            </form>
+          </div>
+          <div class="players-lists-grid">
+            <div class="card"><h3>Operators</h3><div id="players-ops-list" class="list-stack"></div></div>
+            <div class="card"><h3>Whitelist</h3><div id="players-whitelist-list" class="list-stack"></div></div>
+            <div class="card"><h3>Banned</h3><div id="players-banned-list" class="list-stack"></div></div>
+          </div>
+        </div>
+
+        <!-- Tab: Schedules (Crafty / Apex / Pterodactyl Style) -->
+        <div id="tab-schedules" class="tab-panel hidden">
+          <div class="card admin-only">
+            <h3>Create Scheduled Task</h3>
+            <p class="muted sm-text">Automate recurring console announcements, restarts, backups, or start/stop schedules.</p>
+            <form id="schedule-create-form">
+              <div class="two-col">
+                <label><span>Task Name</span><input id="sched-name" type="text" required maxlength="60" placeholder="Daily 4 AM Restart" /></label>
+                <label><span>Action</span>
+                  <select id="sched-action">
+                    <option value="command">Run Console Command</option>
+                    <option value="restart">Graceful Restart (15s warning)</option>
+                    <option value="backup">Create Live Backup</option>
+                    <option value="start">Start Server</option>
+                    <option value="stop">Stop Server</option>
+                  </select>
+                </label>
+              </div>
+              <label id="sched-payload-wrap"><span>Console Command</span><input id="sched-payload" type="text" maxlength="250" placeholder="say Server backup running soon!" /></label>
+              <div class="two-col">
+                <label><span>Schedule Type</span>
+                  <select id="sched-type">
+                    <option value="interval">Repeat Every N Minutes</option>
+                    <option value="daily">Daily at Specific Time (HH:MM)</option>
+                  </select>
+                </label>
+                <label id="sched-interval-wrap"><span>Interval (Minutes)</span><input id="sched-interval" type="number" min="1" max="10080" value="60" /></label>
+                <label id="sched-time-wrap" class="hidden"><span>Daily Time (24h Host Time)</span><input id="sched-time" type="text" value="04:00" placeholder="04:00" pattern="[0-2][0-9]:[0-5][0-9]" /></label>
+              </div>
+              <button type="submit" class="btn primary">Add Scheduled Task</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3 style="margin:0">Configured Tasks</h3>
+              <button type="button" id="refresh-schedules-btn" class="btn ghost xs">Refresh</button>
+            </div>
+            <div id="schedules-list" class="list-stack"></div>
+          </div>
+        </div>
+
+        <!-- Tab: Backups -->
+        <div id="tab-backups" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head">
+              <h3>Scheduled Automatic Backups</h3>
+              <div class="row-gap">
+                <span id="bkp-nas-status-pill" class="badge neutral">Local Only</span>
+                <button type="button" id="bkp-open-nas-settings-btn" class="btn ghost xs">NAS &amp; Whole-App Settings</button>
+              </div>
+            </div>
+            <form id="backup-schedule-form" class="search-row wrap" style="align-items:flex-end">
+              <label class="check-row" style="margin:0 12px 8px 0">
+                <input id="bkp-enabled" type="checkbox" />
+                <span>Enable Auto-Backups</span>
+              </label>
+              <label style="margin:0;min-width:130px">
+                <span>Every (Hours)</span>
+                <input id="bkp-interval" type="number" min="1" max="168" value="24" />
+              </label>
+              <label style="margin:0;min-width:140px">
+                <span>Keep Last N Backups</span>
+                <input id="bkp-keep" type="number" min="1" max="20" value="3" />
+              </label>
+              <label style="margin:0;min-width:195px">
+                <span>NAS / Offsite Sync</span>
+                <select id="bkp-nas-mode">
+                  <option value="default">Follow Whole-App Setting</option>
+                  <option value="always">Always Sync to NAS / Cloud</option>
+                  <option value="local_only">Local Only (Never Sync)</option>
+                </select>
+              </label>
+              <button type="submit" class="btn primary">Save Schedule</button>
+            </form>
+            <p id="bkp-last-label" class="muted sm-text" style="margin-top:8px;margin-bottom:0"></p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3 style="margin:0">Saved Backups <span id="backups-total-meta" class="muted sm-text"></span></h3>
+                <p id="backups-live-desc" class="muted sm-text" style="margin:4px 0 0">Live backups automatically flush world chunks (<code>save-off</code> &rarr; <code>save-all</code> &rarr; <code>save-on</code>) and exclude logs &amp; locks.</p>
+              </div>
+              <div class="row-gap">
+                <label class="btn ghost sm upload-btn" style="margin:0">
+                  Upload .tar.gz
+                  <input id="backup-upload-input" type="file" accept=".tar.gz,.tgz" hidden />
+                </label>
+                <button id="create-backup-btn" class="btn primary sm">+ Create Backup</button>
+              </div>
+            </div>
+            <p class="muted sm-text" style="margin:0 0 8px">Restoring a backup automatically takes a <code>pre-restore-*</code> safety snapshot first.</p>
+            <div id="backups-list" class="list-stack"></div>
+          </div>
+        </div>
+
+        <!-- Tab: Files -->
+        <div id="tab-files" class="tab-panel hidden">
+          <div class="card" id="files-drop-area">
+            <div class="card-head">
+              <div class="row-gap">
+                <button id="files-up-btn" class="btn ghost sm">&uarr; Up</button>
+                <div id="files-breadcrumbs" class="breadcrumbs"></div>
+              </div>
+              <div class="row-gap">
+                <input id="files-filter-input" type="text" placeholder="Filter files..." style="width:160px" />
+                <button id="files-newfile-btn" class="btn ghost sm">+ File</button>
+                <button id="files-mkdir-btn" class="btn ghost sm">+ Folder</button>
+                <button id="clean-logs-btn" class="btn ghost sm">Clean Logs</button>
+                <label class="btn primary sm upload-btn" style="margin:0">
+                  Upload File
+                  <input id="file-upload-input" type="file" multiple hidden />
+                </label>
+              </div>
+            </div>
+            <p class="muted sm-text" style="margin:0 0 10px">Tip: Drag &amp; drop files anywhere onto this card to upload them to the current folder.</p>
+            <div id="files-table" class="files-list"></div>
+          </div>
+        </div>
+
+        <!-- Tab: Metrics (Per-Server Live History) -->
+        <div id="tab-metrics" class="tab-panel hidden">
+          <div class="card chart-card">
+            <div class="card-head">
+              <div>
+                <h3 style="margin:0">Per-Server CPU, RAM &amp; Player History</h3>
+                <div id="srv-metrics-legend" class="muted sm-text">Samples collected every 10 seconds while server is running.</div>
+              </div>
+              <button type="button" id="refresh-srv-metrics-btn" class="btn ghost xs">Refresh</button>
+            </div>
+            <svg id="srv-metrics-svg" class="chart-svg tall" viewBox="0 0 600 220"></svg>
+          </div>
+        </div>
+
+        <!-- Tab: AI Helper -->
+        <div id="tab-ai" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3 style="margin:0">AI Server Assistant</h3>
+                <p class="muted sm-text" id="ai-provider-label" style="margin:4px 0 0">Built-in Crash &amp; Command Helper (scans console &amp; crash reports offline)</p>
+              </div>
+              <div class="row-gap">
+                <button id="ai-diagnose-btn" class="btn primary sm">Diagnose Logs &amp; Crashes</button>
+                <button id="ai-clear-btn" class="btn ghost sm">Clear Chat</button>
+              </div>
+            </div>
+
+            <div id="ai-quick-chips-row" class="quick-chips" style="margin-bottom:10px">
+              <button type="button" class="chip ai-quick-chip" data-prompt="Why did my server crash or show errors?">Diagnose errors</button>
+              <button type="button" class="chip ai-quick-chip" data-prompt="How can I optimize TPS and reduce lag on this server?">Optimize TPS / lag</button>
+              <button type="button" class="chip ai-quick-chip" data-prompt="What Java version and JVM flags should I use for this server?">JVM &amp; Java advice</button>
+              <button type="button" class="chip ai-quick-chip" data-prompt="Show useful admin gamerule and whitelist commands">Useful commands</button>
+            </div>
+
+            <div id="ai-chat-log" class="ai-chat-log"></div>
+
+            <form id="ai-chat-form" class="cmd-row">
+              <input id="ai-prompt-input" type="text" placeholder="Ask about errors, lag, commands, Java, or mod issues..." autocomplete="off" />
+              <button type="submit" id="ai-send-btn" class="btn primary">Ask</button>
+            </form>
+          </div>
+        </div>
+
+        <!-- Tab: Server Settings -->
+        <div id="tab-srvsettings" class="tab-panel hidden">
+          <div class="card">
+            <div class="card-head">
+              <h3 id="srv-settings-title">Startup, RAM &amp; Java Settings</h3>
+              <button id="detect-launch-btn" type="button" class="btn ghost sm">Auto-Detect Launch Files</button>
+            </div>
+            <form id="srv-config-form">
+              <div class="two-col">
+                <label><span>Server Name</span><input id="cfg-name" type="text" required maxlength="48" /></label>
+                <label><span id="cfg-port-label">Port</span><input id="cfg-port" type="number" min="1024" max="65535" required /></label>
+              </div>
+              <label><span>RAM Allocation: <strong id="cfg-ram-label">4096 MB</strong></span><input id="cfg-ram" type="range" min="1024" max="16384" step="512" value="4096" /></label>
+              <div class="two-col">
+                <label id="cfg-java-wrap"><span>Java Runtime</span>
+                  <select id="cfg-java">
+                    <option value="25">Java 25 (ATM 11 / MC 26.x)</option>
+                    <option value="21">Java 21 (MC 1.20.5 – 1.21.x / Velocity)</option>
+                    <option value="17">Java 17 (MC 1.18 – 1.20.4)</option>
+                    <option value="8">Java 8 (MC 1.7.10 – 1.16.5)</option>
+                    <option value="0">Native Binary (Bedrock / Palworld)</option>
+                  </select>
+                </label>
+                <label><span>Launch Mode</span>
+                  <select id="cfg-launch-mode">
+                    <option value="jar">JAR file (-jar)</option>
+                    <option value="args_file">NeoForge / Forge @args_file</option>
+                    <option value="script">Shell / Batch Script</option>
+                    <option value="binary">Native Binary (Bedrock / Palworld)</option>
+                    <option value="custom">Custom Command</option>
+                  </select>
+                </label>
+              </div>
+              <div class="search-row wrap" style="align-items:flex-end;margin-bottom:12px">
+                <label style="margin:0;flex:1;min-width:220px">
+                  <span>Detected Server Executables (Pick to Switch)</span>
+                  <select id="cfg-exec-picker">
+                    <option value="">Scanning server folder...</option>
+                  </select>
+                </label>
+                <button type="button" id="scan-exec-btn" class="btn ghost sm">Scan Files</button>
+              </div>
+              <label><span>Launch Target</span><input id="cfg-launch-target" type="text" required /></label>
+              <div class="two-col">
+                <label><span id="cfg-jvm-preset-label">JVM Flag Preset</span>
+                  <select id="cfg-jvm-preset">
+                    <option value="">— Apply a preset —</option>
+                    <option value="standard">Default G1GC (Clean)</option>
+                    <option value="aikar">Aikar's Flags (Paper / Purpur / Modpacks)</option>
+                    <option value="zgc">Generational ZGC (Java 21+ Low Pause)</option>
+                  </select>
+                </label>
+                <label><span id="cfg-jvm-args-label">Extra JVM Arguments</span><input id="cfg-jvm-args" type="text" placeholder="-XX:+UseZGC -XX:+ZGenerational" /></label>
+              </div>
+              <div class="two-col">
+                <label><span>Idle Auto-Stop Minutes (0 = off)</span><input id="cfg-idle-stop" type="number" min="0" max="1440" value="0" /></label>
+                <label><span>Scheduled Auto-Restart Hours (0 = off)</span><input id="cfg-restart-hours" type="number" min="0" max="168" value="0" /></label>
+              </div>
+              <label class="check-row"><input id="cfg-auto-restart" type="checkbox" /><span>Auto-restart on crash (max 3 times / 5 min)</span></label>
+              <label class="check-row"><input id="cfg-auto-start" type="checkbox" /><span>Auto-start automatically when Crafty Neko boots</span></label>
+              <button type="submit" class="btn primary">Save Configuration</button>
+            </form>
+          </div>
+
+          <div class="card hidden" id="palworld-update-card">
+            <div class="card-head">
+              <div>
+                <h3 style="margin:0">Palworld Steam Updates</h3>
+                <p class="muted sm-text" style="margin:4px 0 0">Check Steam AppID <code>2394010</code> for new Dedicated Server patches and manually request an update (never auto-updates).</p>
+              </div>
+              <span class="badge neutral">Manual Only (Auto-Update OFF)</span>
+            </div>
+            <div id="pal-upd-status-box" class="list-item" style="margin-bottom:12px">
+              <div class="muted sm-text">Click <strong>Check for Updates</strong> to compare your installed build/manifest with Steam.</div>
+            </div>
+            <div class="row-gap">
+              <button type="button" id="pal-check-upd-btn" class="btn ghost">Check for Updates</button>
+              <button type="button" id="pal-request-upd-btn" class="btn warn">Request / Install Update</button>
+            </div>
+          </div>
+
+          <div class="card" id="srv-reinstall-card">
+            <div class="card-head">
+              <div>
+                <h3 id="reinst-title" style="margin:0">Change Software / Upgrade Version / Repair Install</h3>
+                <p id="reinst-desc" class="muted sm-text" style="margin:4px 0 0">Updates the server JAR or loader in-place while keeping your world, configs, and mods/plugins intact. Stop the server first.</p>
+              </div>
+              <span id="reinst-java-hint" class="badge neutral">Java 21</span>
+            </div>
+            <form id="srv-reinstall-form" class="search-row wrap" style="align-items:flex-end">
+              <label style="margin:0;flex:1;min-width:150px">
+                <span>Software</span>
+                <select id="reinst-software">
+                  <option value="paper">Paper</option>
+                  <option value="purpur">Purpur</option>
+                  <option value="velocity">Velocity Proxy</option>
+                  <option value="fabric">Fabric</option>
+                  <option value="neoforge">NeoForge</option>
+                  <option value="forge">Forge</option>
+                  <option value="vanilla">Vanilla</option>
+                  <option value="bedrock">Bedrock Dedicated</option>
+                  <option value="palworld">Palworld Dedicated Server (Steam)</option>
+                </select>
+              </label>
+              <label style="margin:0;flex:1;min-width:160px">
+                <span id="reinst-version-label">Minecraft Version</span>
+                <select id="reinst-version"></select>
+              </label>
+              <button id="reinst-submit-btn" type="submit" class="btn warn">Install / Upgrade Build</button>
+            </form>
+          </div>
+
+          <div class="card" id="srv-modpack-card">
+            <div class="card-head">
+              <div>
+                <h3 style="margin:0">In-Place Modpack Updater (Worlds Preserved)</h3>
+                <p id="mp-upd-status" class="muted sm-text" style="margin:4px 0 0">Update an imported Modrinth or CurseForge modpack safely without losing your worlds or player data.</p>
+              </div>
+              <button type="button" id="mp-upd-check-btn" class="btn ghost sm">Check Updates</button>
+            </div>
+            <div id="mp-upd-controls" class="hidden" style="margin-bottom:12px">
+              <div class="search-row wrap" style="align-items:center">
+                <select id="mp-upd-version" style="flex:2;min-width:220px"></select>
+                <label class="check-row" style="margin:0"><input id="mp-upd-preserve-cfg" type="checkbox" checked /><span>Preserve <code>config/</code></span></label>
+                <button type="button" id="mp-upd-run-btn" class="btn primary sm">Update Modpack</button>
+              </div>
+            </div>
+            <form id="mp-link-form" class="search-row wrap" style="align-items:flex-end">
+              <label style="margin:0;min-width:140px">
+                <span>Pack Source</span>
+                <select id="mp-link-source">
+                  <option value="modrinth">Modrinth</option>
+                  <option value="curseforge">CurseForge</option>
+                </select>
+              </label>
+              <label style="margin:0;flex:1;min-width:180px">
+                <span>Project / Mod ID (or slug)</span>
+                <input id="mp-link-id" type="text" placeholder="e.g. fabulously-optimized or 925200" />
+              </label>
+              <button type="submit" id="mp-link-btn" class="btn ghost sm">Link Pack ID</button>
+            </form>
+          </div>
+
+          <div class="split-panel">
+            <div class="card" id="srv-icon-card">
+              <h3>Server Icon (<code>server-icon.png</code>)</h3>
+              <p class="muted sm-text">Upload a PNG image (64&times;64 recommended) shown in the Minecraft multiplayer server list.</p>
+              <div class="row-gap">
+                <img id="srv-icon-preview" class="srv-icon-lg hidden" alt="Server Icon" />
+                <label class="btn ghost sm upload-btn" style="margin:0">
+                  Upload PNG Icon
+                  <input id="srv-icon-input" type="file" accept="image/png" hidden />
+                </label>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3>Clone Server &amp; World Tools</h3>
+              <form id="clone-server-form" class="two-col" style="align-items:end">
+                <label><span>Clone Name</span><input id="clone-name" type="text" maxlength="48" placeholder="Server Copy" /></label>
+                <label><span>New Port</span><input id="clone-port" type="number" min="1024" max="65535" value="25566" /></label>
+                <button type="submit" id="clone-srv-btn" class="btn ghost sm">Clone Stopped Server</button>
+                <button type="button" id="reset-world-btn" class="btn danger sm">Reset World Folder</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3 style="margin:0">External Shortcuts &amp; Webhooks</h3>
+                <p class="muted sm-text" style="margin:4px 0 0">Use the <code>mc</code> CLI or trigger webhook URLs from scripts, Stream Deck, Shortcuts, or Discord bots.</p>
+              </div>
+              <button type="button" id="regen-token-btn" class="btn ghost sm">Regenerate Secret Token</button>
+            </div>
+            <div class="list-stack" style="margin-top:0">
+              <div class="list-item"><span>VM CLI Shortcut</span><code id="srv-cli-cmd">mc restart server</code></div>
+              <div id="srv-hook-urls" class="list-stack" style="margin-top:4px"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View: Public Access -->
+      <section id="view-tunnel" class="view-section hidden">
+        <header class="page-header">
+          <div>
+            <h1>Public Access &amp; Free Tunnels</h1>
+            <p class="muted">Zero-cost ways for friends to join even when your ISP blocks port forwarding.</p>
+          </div>
+          <label class="check-row" style="margin:0">
+            <input id="tun-auto-restore-chk" type="checkbox" checked />
+            <span>Auto-restore active tunnels on reboot / restart</span>
+          </label>
+        </header>
+
+        <!-- Option 1: bore.pub -->
+        <div class="card highlight">
+          <div class="card-head">
+            <div>
+              <h3 style="margin:0">Option 1: bore.pub (1-Click Public Address — Multi-Server Support)</h3>
+              <p class="muted sm-text" style="margin:4px 0 0">Run multiple concurrent <code>bore.pub</code> tunnels—one for each active server port.</p>
+            </div>
+            <div class="row-gap">
+              <button id="bore-install-btn" class="btn warn sm hidden">Install bore Binary</button>
+              <select id="bore-server-pick" style="width:170px"><option value="">Pick server port...</option></select>
+              <input id="bore-port-input" type="number" min="1024" max="65535" value="25565" style="width:96px" />
+              <button id="bore-start-btn" class="btn primary sm">+ Start bore</button>
+              <button id="bore-stop-btn" class="btn danger sm">Stop All</button>
+            </div>
+          </div>
+          <div class="mini-row">
+            <span>Status: <strong id="bore-state">Stopped</strong></span>
+            <span>Primary Address: <code id="bore-addr">--</code></span>
+          </div>
+          <div id="bore-tunnels-list" class="list-stack"></div>
+        </div>
+
+        <!-- Option 2: ZeroTier -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 style="margin:0">Option 2: ZeroTier One (Virtual LAN for Friends)</h3>
+              <p class="muted sm-text" style="margin:4px 0 0">Great if your friends already have ZeroTier—direct encrypted connection bypassing ISP blocks.</p>
+            </div>
+            <span id="zt-status-badge" class="badge offline">Checking...</span>
+          </div>
+          <div id="zt-ips-list" class="muted sm-text" style="margin-bottom:8px"></div>
+          <div class="search-row wrap">
+            <input id="zt-netid-input" type="text" placeholder="Enter 16-char ZeroTier Network ID (from my.zerotier.com)" style="flex:2;min-width:220px" />
+            <button type="button" id="zt-copy-cmd-btn" class="btn ghost sm">Copy Join Command</button>
+          </div>
+          <p class="muted sm-text" style="margin-top:8px;margin-bottom:0">
+            Run once in SSH/host shell: <code id="zt-cmd-preview">sudo zerotier-cli join YOUR_NETWORK_ID</code> (then authorize this machine on my.zerotier.com).
+          </p>
+        </div>
+
+        <!-- Option 3: playit.gg -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 style="margin:0">Option 3: playit.gg (Custom *.joinmc.link Domain)</h3>
+              <p class="muted sm-text" style="margin:4px 0 0">Uses Guest mode or a free playit.gg account.</p>
+            </div>
+            <div class="row-gap">
+              <button id="tunnel-start-btn" class="btn primary sm">Start playit</button>
+              <button id="tunnel-stop-btn" class="btn danger sm">Stop</button>
+              <button id="tunnel-reset-btn" class="btn ghost sm">Reset</button>
+            </div>
+          </div>
+          <div class="stat-strip" style="margin-bottom:12px">
+            <div class="stat-pill"><span class="muted">Status</span><strong id="tun-state">Stopped</strong></div>
+            <div class="stat-pill"><span class="muted">Phase</span><strong id="tun-phase">stopped</strong></div>
+            <div class="stat-pill"><span class="muted">Claimed</span><strong id="tun-linked">No</strong></div>
+            <div class="stat-pill"><span class="muted">Uptime</span><strong id="tun-uptime">--</strong></div>
+          </div>
+          <div id="tun-claim-card" class="alert warn hidden">
+            <strong>Claim Link Ready (click "Continue as Guest" — no signup needed):</strong><br/>
+            <div class="row-gap" style="margin-top:8px">
+              <a id="tun-claim-link" href="#" target="_blank" rel="noopener noreferrer" class="btn primary sm">Open Claim Link</a>
+              <button id="tun-copy-claim-btn" class="btn ghost sm">Copy Link</button>
+            </div>
+          </div>
+          <form id="tun-address-form" class="search-row" style="margin-bottom:0">
+            <input id="tun-address-input" type="text" placeholder="Displayed public address (e.g. bore.pub:12345 or example.gl.joinmc.link)" />
+            <button type="submit" class="btn primary sm">Save Address</button>
+          </form>
+        </div>
+
+        <!-- Unified Public Access Terminal -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 style="margin:0">Public Access Live Terminal</h3>
+              <p class="muted sm-text" style="margin:4px 0 0">Monitor live logs across <code>bore.pub</code>, <code>ZeroTier</code>, and <code>playit.gg</code>.</p>
+            </div>
+            <div class="row-gap">
+              <div class="segmented" aria-label="Tunnel Log Source">
+                <button type="button" id="tun-src-all" class="seg-btn active">All</button>
+                <button type="button" id="tun-src-bore" class="seg-btn">bore.pub</button>
+                <button type="button" id="tun-src-zerotier" class="seg-btn">ZeroTier</button>
+                <button type="button" id="tun-src-playit" class="seg-btn">playit.gg</button>
+              </div>
+              <button type="button" id="tun-refresh-logs-btn" class="btn ghost xs">Refresh</button>
+            </div>
+          </div>
+          <div id="tun-console" class="console-box compact" style="margin-bottom:0"></div>
+        </div>
+      </section>
+
+      <!-- View: Storage & Java -->
+      <section id="view-storage" class="view-section hidden">
+        <header class="page-header">
+          <div><h1>Storage &amp; Java Runtimes</h1><p class="muted">Monitor disk space and manage portable Adoptium JREs.</p></div>
+          <button id="refresh-storage-btn" class="btn ghost">Refresh</button>
+        </header>
+        <div class="card">
+          <h3>Disk Usage Breakdown</h3>
+          <div class="disk-summary-row"><strong id="st-disk-summary">--</strong><span id="st-disk-percent" class="muted">--%</span></div>
+          <div class="progress-track lg"><div id="st-disk-bar" class="progress-fill" style="width: 0%"></div></div>
+          <div id="storage-breakdown-list" class="breakdown-list"></div>
+        </div>
+        <div class="card">
+          <h3>Portable Adoptium Java Runtimes</h3>
+          <p class="muted sm-text">MC &le;1.16.5 &rarr; Java 8 &bull; MC 1.17–1.20.4 &rarr; Java 17 &bull; MC 1.20.5–1.21.x &rarr; Java 21 &bull; MC 26.x / ATM 11 &rarr; Java 25</p>
+          <div id="java-cards-grid" class="java-grid"></div>
+        </div>
+      </section>
+
+      <!-- View: Users & Roles (RBAC) -->
+      <section id="view-users" class="view-section hidden">
+        <header class="page-header">
+          <div><h1>Users &amp; Roles</h1><p class="muted">Manage accounts, passwords, and reusable per-server permission roles.</p></div>
+        </header>
+
+        <div class="split-panel">
+          <div class="card">
+            <h3>Create User</h3>
+            <form id="create-user-form">
+              <div class="two-col">
+                <label><span>Username</span><input id="nu-username" type="text" required minlength="2" maxlength="32" /></label>
+                <label><span>Password</span><input id="nu-password" type="password" required minlength="6" /></label>
+              </div>
+              <label><span>Account Role</span>
+                <select id="nu-role">
+                  <option value="user">Restricted User (Specific Servers/Roles)</option>
+                  <option value="admin">Admin (Full Panel Access)</option>
+                </select>
+              </label>
+              <button type="submit" class="btn primary sm">Create User</button>
+            </form>
+            <h3 style="margin-top:20px">Existing Users</h3>
+            <div id="users-list" class="list-stack"></div>
+          </div>
+
+          <div class="card">
+            <h3>Custom Roles</h3>
+            <form id="create-role-form" class="search-row wrap">
+              <input id="nr-name" type="text" required maxlength="40" placeholder="Role name (e.g. Friend Starter)" style="flex:1;min-width:150px" />
+              <input id="nr-desc" type="text" maxlength="160" placeholder="Description (optional)" style="flex:1;min-width:150px" />
+              <button type="submit" class="btn primary sm">Add Role</button>
+            </form>
+            <div id="roles-list" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View: Activity Logs -->
+      <section id="view-logs" class="view-section hidden">
+        <header class="page-header">
+          <div>
+            <h1>Activity &amp; System Logs</h1>
+            <p class="muted" id="logs-retention-note">Tracks panel logins, server starts/crashes, player joins, backups, and external hooks.</p>
+          </div>
+          <div class="row-gap">
+            <input id="logs-search-input" type="text" placeholder="Search actor or event..." style="width:190px" />
+            <select id="logs-cat-filter" style="width:155px">
+              <option value="">All Categories</option>
+              <option value="server">Servers</option>
+              <option value="player">Players</option>
+              <option value="auth">Auth</option>
+              <option value="backup">Backups</option>
+              <option value="mods">Mods &amp; Plugins</option>
+              <option value="tunnel">Tunnels</option>
+              <option value="hook">External Hooks</option>
+              <option value="rbac">Users &amp; Roles</option>
+              <option value="settings">Settings</option>
+              <option value="crash">Crashes</option>
+              <option value="system">System</option>
+            </select>
+            <button type="button" id="logs-refresh-btn" class="btn ghost sm">Refresh</button>
+            <button type="button" id="logs-prune-btn" class="btn warn sm">Prune Old Logs</button>
+            <button type="button" id="logs-clear-btn" class="btn danger sm">Clear All</button>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="log-table-wrap">
+            <table class="log-table">
+              <thead>
+                <tr>
+                  <th>Time (UTC)</th>
+                  <th>Actor</th>
+                  <th>Category</th>
+                  <th>Event</th>
+                </tr>
+              </thead>
+              <tbody id="logs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- View: Settings -->
+      <section id="view-settings" class="view-section hidden">
+        <header class="page-header">
+          <div><h1>Panel Settings</h1><p class="muted">Configure panel preferences, log retention, API keys, and portable deployment.</p></div>
+        </header>
+
+        <div class="card">
+          <div class="card-head">
+            <h3 style="margin:0">General, Defaults, Retention &amp; Shortcuts</h3>
+            <button type="button" id="settings-edit-shortcuts-btn" class="btn ghost sm">Edit Console Shortcuts</button>
+          </div>
+          <form id="settings-general-form">
+            <div class="two-col">
+              <label><span>Default Color Theme</span>
+                <select id="set-default-theme">
+                  <option value="dark">Emerald Dark</option>
+                  <option value="light">Crisp Light</option>
+                  <option value="cyber">Cyber Neon</option>
+                  <option value="sunset">Sunset Ember</option>
+                  <option value="aurora">Ocean Aurora</option>
+                </select>
+              </label>
+              <label><span>Cat Aesthetics Mode</span>
+                <select id="set-cat-aesthetics">
+                  <option value="off">Off &mdash; Clean Minimal</option>
+                  <option value="subtle">Subtle &mdash; Cat Logo &amp; Ears</option>
+                  <option value="cozy">Cozy Neko &mdash; Sleeping Cat &amp; Paws</option>
+                  <option value="full">Maximum Neko &mdash; Sparkles, Cursor &amp; Meows</option>
+                </select>
+              </label>
+            </div>
+            <div class="two-col">
+              <label><span>Default Discover View</span>
+                <select id="set-default-browse-view">
+                  <option value="grid">Grid (Visual Covers)</option>
+                  <option value="pictures">Pictures Only Wall</option>
+                  <option value="list">Compact List</option>
+                </select>
+              </label>
+              <label><span>Displayed Public Address</span><input id="set-public-address" type="text" placeholder="play.example.com or bore.pub:12345" /></label>
+            </div>
+            <div class="two-col">
+              <label><span>Panel HTTP Port (switches live right away &mdash; active: <strong id="set-active-port-badge">8081</strong>)</span><input id="set-panel-port" type="number" min="1024" max="65535" value="8081" /></label>
+              <label><span>Auto-Prune Old Logs After (Days)</span><input id="set-log-retention-days" type="number" min="1" max="3650" value="60" /></label>
+            </div>
+            <div class="two-col">
+              <label><span>Default Auto-Backup Interval (Hours)</span><input id="set-backup-interval" type="number" min="1" max="168" value="24" /></label>
+              <label><span>Default Backups Kept per Server</span><input id="set-backup-keep" type="number" min="1" max="20" value="3" /></label>
+            </div>
+            <button type="submit" class="btn primary">Save All Panel Settings</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3>CurseForge API Key</h3>
+          <p class="muted sm-text">Create a free key at <a href="https://console.curseforge.com/" target="_blank" rel="noopener noreferrer">console.curseforge.com</a> &rarr; API Keys. (Modrinth needs no API key.)</p>
+          <p id="cf-key-status" class="muted sm-text"></p>
+          <form id="settings-cf-form" class="search-row wrap">
+            <input id="settings-cf-key" type="password" placeholder="Paste your CurseForge $2a$10$... API key" style="flex:2;min-width:240px" />
+            <button type="button" id="test-cf-key-btn" class="btn ghost">Test Key</button>
+            <button type="submit" class="btn primary">Save Key</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3>AI Assistant Provider</h3>
+          <p class="muted sm-text" id="ai-key-status">Built-in offline diagnostics work with zero key. Optionally connect Google Gemini, OpenAI, OpenRouter, or local Ollama.</p>
+          <form id="settings-ai-form">
+            <div class="two-col">
+              <label><span>Provider</span>
+                <select id="settings-ai-provider">
+                  <option value="builtin">Built-in Offline Diagnostics (Free, No Key)</option>
+                  <option value="gemini">Google Gemini (gemini-2.5-flash)</option>
+                  <option value="openai">OpenAI (gpt-4o-mini)</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="ollama">Local Ollama</option>
+                </select>
+              </label>
+              <label><span>Model Override (optional)</span><input id="settings-ai-model" type="text" placeholder="e.g. gemini-2.5-flash" /></label>
+            </div>
+            <div class="two-col">
+              <label><span>API Key (leave blank to keep current)</span><input id="settings-ai-key" type="password" placeholder="Paste API key..." /></label>
+              <label><span>Custom Base URL (for Ollama/OpenAI-compatible)</span><input id="settings-ai-url" type="url" placeholder="http://127.0.0.1:11434/v1" /></label>
+            </div>
+            <div class="row-gap">
+              <button type="submit" class="btn primary">Save AI Settings</button>
+              <button type="button" id="clear-ai-key-btn" class="btn ghost danger-text">Clear Saved Key</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card" id="settings-cloud-backup-card">
+          <h3>Local NAS, Offsite Cloud &amp; Whole-App Scheduled Backups</h3>
+          <p class="muted sm-text">Schedule automatic backups across the entire app and sync backup archives to your local NAS (Mounted Share, SFTP/SSH, WebDAV, MinIO/S3) or cloud storage.</p>
+          <form id="cloud-backup-form">
+            <div style="background:var(--input-bg);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px">
+              <div class="card-head" style="margin-bottom:8px">
+                <strong>Whole-App Scheduled Backups (All Servers)</strong>
+                <div class="row-gap">
+                  <button type="button" id="cb-backup-all-btn" class="btn ghost xs">Back Up All Servers Now</button>
+                  <button type="button" id="cb-sync-all-btn" class="btn ghost xs">Sync All Latest to NAS</button>
+                </div>
+              </div>
+              <div class="search-row wrap" style="align-items:flex-end">
+                <label class="check-row" style="margin:0 12px 8px 0">
+                  <input id="cb-global-enabled" type="checkbox" />
+                  <span>Enable Whole-App Schedule</span>
+                </label>
+                <label style="margin:0;min-width:130px">
+                  <span>Every (Hours)</span>
+                  <input id="cb-global-interval" type="number" min="1" max="168" value="24" />
+                </label>
+                <label style="margin:0;min-width:145px">
+                  <span>Keep Last N Local</span>
+                  <input id="cb-global-keep" type="number" min="1" max="50" value="3" />
+                </label>
+                <label class="check-row" style="margin:0 0 8px 8px">
+                  <input id="cb-global-only-online" type="checkbox" />
+                  <span>Online servers only</span>
+                </label>
+              </div>
+              <p id="cb-global-last-label" class="muted sm-text" style="margin:8px 0 0">Covers all ready servers that do not have a custom per-server schedule enabled.</p>
+            </div>
+
+            <div class="two-col">
+              <label><span>NAS / Offsite Backup Target</span>
+                <select id="cb-provider">
+                  <option value="none">Disabled (Local Disk Backups Only)</option>
+                  <option value="local_dir">Local / Mounted NAS Folder (SMB / NFS / Path)</option>
+                  <option value="sftp">Local NAS via SFTP / SSH (Synology / TrueNAS / Unraid)</option>
+                  <option value="webdav">NAS / Cloud WebDAV (Synology / Nextcloud / OwnCloud)</option>
+                  <option value="s3">S3-Compatible / MinIO (TrueNAS / R2 / AWS / B2)</option>
+                  <option value="rclone">rclone CLI Remote (GDrive / OneDrive / SMB / SFTP)</option>
+                </select>
+              </label>
+              <label><span>Remote NAS Retention (Keep Last N per server, 0 = all)</span>
+                <input id="cb-keep-remote" type="number" min="0" max="100" value="0" />
+              </label>
+            </div>
+            <label class="check-row" style="margin:4px 0 12px">
+              <input id="cb-auto-sync" type="checkbox" />
+              <span>Automatically sync every newly created backup to NAS / Cloud (Whole-App default)</span>
+            </label>
+
+            <div id="cb-local-fields" class="hidden">
+              <label><span>Mounted NAS / Folder Path</span><input id="cb-local-path" type="text" placeholder="/mnt/nas/crafty-backups" /></label>
+              <p class="muted sm-text" style="margin:0 0 10px">Tip: Mount your SMB/NFS NAS share on Linux (e.g. <code>sudo mount -t cifs //192.168.1.50/Backups /mnt/nas -o username=USER,uid=$(id -u),gid=$(id -g)</code>) and enter <code>/mnt/nas/crafty-backups</code>.</p>
+            </div>
+
+            <div id="cb-sftp-fields" class="hidden">
+              <div class="two-col">
+                <label><span>NAS Host / LAN IP</span><input id="cb-sftp-host" type="text" placeholder="192.168.1.50 or nas.local" /></label>
+                <label><span>SSH / SFTP Port</span><input id="cb-sftp-port" type="number" min="1" max="65535" value="22" /></label>
+              </div>
+              <div class="two-col">
+                <label><span>NAS Username</span><input id="cb-sftp-user" type="text" autocomplete="off" placeholder="backup-user" /></label>
+                <label><span>NAS Password (leave blank to keep current)</span><input id="cb-sftp-pass" type="password" autocomplete="new-password" /></label>
+              </div>
+              <div class="two-col">
+                <label><span>Remote NAS Folder</span><input id="cb-sftp-remote-dir" type="text" placeholder="/volume1/Backups/crafty-neko" value="crafty-neko-backups" /></label>
+                <label><span>SSH Key Path (optional)</span><input id="cb-sftp-key-path" type="text" placeholder="~/.ssh/id_ed25519" /></label>
+              </div>
+              <p id="cb-sftp-status" class="muted sm-text" style="margin:0 0 10px"></p>
+            </div>
+
+            <div id="cb-s3-fields" class="hidden">
+              <div class="two-col">
+                <label><span>S3 Endpoint URL</span><input id="cb-s3-endpoint" type="url" placeholder="https://<account>.r2.cloudflarestorage.com" /></label>
+                <label><span>Bucket Name</span><input id="cb-s3-bucket" type="text" placeholder="my-mc-backups" /></label>
+              </div>
+              <div class="two-col">
+                <label><span>Region</span><input id="cb-s3-region" type="text" placeholder="auto or us-east-1" value="auto" /></label>
+                <label><span>Object Key Prefix</span><input id="cb-s3-prefix" type="text" placeholder="crafty-neko-backups" value="crafty-neko-backups" /></label>
+              </div>
+              <div class="two-col">
+                <label><span>Access Key ID</span><input id="cb-s3-access" type="text" autocomplete="off" /></label>
+                <label><span>Secret Access Key (leave blank to keep current)</span><input id="cb-s3-secret" type="password" autocomplete="new-password" /></label>
+              </div>
+            </div>
+
+            <div id="cb-webdav-fields" class="hidden">
+              <label><span>WebDAV Base URL</span><input id="cb-webdav-url" type="url" placeholder="http://192.168.1.50:5005/Backups" /></label>
+              <div class="two-col">
+                <label><span>Username</span><input id="cb-webdav-user" type="text" autocomplete="off" /></label>
+                <label><span>Password / App Token (leave blank to keep current)</span><input id="cb-webdav-pass" type="password" autocomplete="new-password" /></label>
+              </div>
+            </div>
+
+            <div id="cb-rclone-fields" class="hidden">
+              <p id="cb-rclone-status" class="muted sm-text"></p>
+              <label><span>rclone Remote Path</span><input id="cb-rclone-remote" type="text" placeholder="gdrive:crafty-neko-backups" /></label>
+            </div>
+
+            <div class="row-gap">
+              <button type="button" id="cb-test-btn" class="btn ghost">Test NAS / Cloud Connection</button>
+              <button type="submit" id="cb-save-btn" class="btn primary">Save Backup &amp; NAS Settings</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card" id="settings-webhooks-card">
+          <h3>Discord, Slack &amp; Custom Alert Webhooks</h3>
+          <p class="muted sm-text">Receive real-time alerts when servers start, stop, crash, finish backups, or when players join/leave.</p>
+          <form id="webhook-create-form" style="margin-bottom:14px">
+            <div class="two-col">
+              <label><span>Webhook Name</span><input id="wh-name" type="text" required maxlength="50" placeholder="My Discord Alerts" /></label>
+              <label><span>Format</span>
+                <select id="wh-type">
+                  <option value="discord">Discord (Rich Embeds)</option>
+                  <option value="slack">Slack (Incoming Webhook)</option>
+                  <option value="custom">Generic JSON POST</option>
+                </select>
+              </label>
+            </div>
+            <div class="two-col">
+              <label><span>Target Server Scope</span>
+                <select id="wh-server"><option value="">All Servers (Global)</option></select>
+              </label>
+              <label><span>Webhook URL</span><input id="wh-url" type="url" required placeholder="https://discord.com/api/webhooks/..." /></label>
+            </div>
+            <div class="row-gap" style="margin-bottom:12px">
+              <span class="muted sm-text">Events:</span>
+              <label class="check-row sm-text" style="margin:0"><input type="checkbox" class="wh-ev" value="start" checked /><span>Start</span></label>
+              <label class="check-row sm-text" style="margin:0"><input type="checkbox" class="wh-ev" value="stop" checked /><span>Stop</span></label>
+              <label class="check-row sm-text" style="margin:0"><input type="checkbox" class="wh-ev" value="crash" checked /><span>Crash</span></label>
+              <label class="check-row sm-text" style="margin:0"><input type="checkbox" class="wh-ev" value="backup" checked /><span>Backup</span></label>
+              <label class="check-row sm-text" style="margin:0"><input type="checkbox" class="wh-ev" value="player_join" /><span>Player Join</span></label>
+              <label class="check-row sm-text" style="margin:0"><input type="checkbox" class="wh-ev" value="player_leave" /><span>Player Leave</span></label>
+            </div>
+            <button type="submit" class="btn primary sm">+ Add Alert Webhook</button>
+          </form>
+          <div id="webhooks-list" class="list-stack"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 style="margin:0">Prometheus / Grafana Monitoring (<code>/api/metrics</code>)</h3>
+              <p class="muted sm-text" style="margin:4px 0 0">Scrape live host &amp; per-server CPU, RAM, disk, and online player gauges in OpenMetrics format.</p>
+            </div>
+            <div class="row-gap">
+              <button type="button" id="copy-metrics-url-btn" class="btn ghost sm">Copy URL</button>
+              <button type="button" id="regen-metrics-token-btn" class="btn warn sm">Regenerate Token</button>
+            </div>
+          </div>
+          <code id="metrics-scrape-url" style="display:block;overflow-x:auto;padding:8px 10px">Loading...</code>
+        </div>
+
+        <div class="card">
+          <h3>Portable Deployment Bundle</h3>
+          <p class="muted sm-text">Move or clone Crafty Neko to any Linux VM or Windows PC. Extract and run <code>./install.sh</code> (Linux) or <code>start.bat</code> (Windows).</p>
+          <div class="row-gap" style="margin-bottom:10px">
+            <a id="dl-bundle-btn" href="/api/system/portable-bundle" class="btn primary sm">Download App Bundle (.tar.gz)</a>
+            <a id="dl-bundle-bins-btn" href="/api/system/portable-bundle?include_bins=true" class="btn ghost sm">Bundle + Tunnel Binaries</a>
+          </div>
+          <pre class="console-box" style="height:auto;margin:0;padding:10px 12px">tar -xzf crafty-neko-portable.tar.gz &amp;&amp; cd crafty-neko &amp;&amp; ./install.sh</pre>
+        </div>
+      </section>
+
+      <!-- View: Documentation & Guides -->
+      <section id="view-docs" class="view-section hidden">
+        <header class="page-header">
+          <div>
+            <h1>Documentation &amp; Guides</h1>
+            <p class="muted">Learn Crafty Neko features, setup guides, keyboard shortcuts, and full Linux CLI commands.</p>
+          </div>
+          <span id="docs-channel-badge" class="ver-pill beta">v1.09 BETA</span>
+        </header>
+
+        <div class="card docs-search-bar">
+          <form id="docs-search-form" class="search-row wrap">
+            <input id="docs-search-input" type="search" placeholder="Search docs, features, CLI commands, Java, tunnels, backups..." autocomplete="off" style="flex:1;min-width:220px" />
+            <button type="button" id="docs-search-clear-btn" class="btn ghost sm hidden">Clear</button>
+          </form>
+          <div id="docs-search-meta" class="muted sm-text hidden" style="margin-top:8px"></div>
+        </div>
+
+        <div class="tab-bar" id="docs-tab-bar">
+          <button type="button" class="tab-btn active" data-docs-tab="start">Getting Started</button>
+          <button type="button" class="tab-btn" data-docs-tab="features">Features Guide</button>
+          <button type="button" class="tab-btn" data-docs-tab="cli">Linux CLI Reference</button>
+          <button type="button" class="tab-btn" data-docs-tab="shortcuts">Shortcuts &amp; Tips</button>
+        </div>
+
+        <div id="docs-content"></div>
+      </section>
+
+      <!-- View: About & Contact -->
+      <section id="view-about" class="view-section hidden">
+        <header class="page-header">
+          <div>
+            <h1>About &amp; Contact</h1>
+            <p class="muted">Server host information, owner contact details, and panel notes.</p>
+          </div>
+        </header>
+
+        <div class="card" id="about-info-card">
+          <div class="about-profile-head">
+            <img id="about-pfp" class="about-pfp" src="/static/owner-pfp.jpg" alt="Owner Profile Picture" />
+            <div style="flex:1;min-width:0">
+              <div class="card-head" style="margin-bottom:4px">
+                <h3 style="margin:0" id="about-heading-name">Meow</h3>
+                <div class="row-gap">
+                  <span class="ver-pill beta" data-ver-pill>v1.09 BETA</span>
+                  <span class="badge neutral">Locked</span>
+                </div>
+              </div>
+              <p class="muted sm-text" style="margin:0">Server Host &amp; Administrator</p>
+            </div>
+          </div>
+          <div class="list-stack" style="margin-top:8px">
+            <div class="list-item">
+              <span class="muted">Panel Version</span>
+              <strong id="about-disp-version">Crafty Neko v1.09 Beta</strong>
+            </div>
+            <div class="list-item">
+              <span class="muted">Owner / Admin</span>
+              <strong id="about-disp-name">Meow</strong>
+            </div>
+            <div class="list-item">
+              <span class="muted">Email</span>
+              <div class="row-gap">
+                <strong id="about-disp-email">YuumiFF15@proton.me</strong>
+                <a id="about-mailto-link" href="#" class="btn ghost xs hidden">Send Email</a>
+                <button type="button" id="about-copy-email-btn" class="btn ghost xs hidden">Copy</button>
+              </div>
+            </div>
+            <div class="list-item">
+              <span class="muted">Contact Info</span>
+              <div class="row-gap">
+                <strong id="about-disp-contact">Discord: @sanourah</strong>
+                <button type="button" id="about-copy-contact-btn" class="btn ghost xs hidden">Copy</button>
+              </div>
+            </div>
+          </div>
+          <div style="margin-top:12px">
+            <div class="muted sm-text" style="margin-bottom:4px">Notes &amp; Information</div>
+            <div id="about-disp-bio" class="about-bio-box muted">No additional details yet.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Create Server Modal -->
+  <div id="create-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="card-head">
+        <h2 id="cs-modal-title">Create Server — Choose Game</h2>
+        <button id="close-create-modal-btn" class="btn ghost sm">&times;</button>
+      </div>
+      <div id="cs-step-game">
+        <p class="muted sm-text" style="margin:0 0 12px">Choose a game first to view its setup options:</p>
+        <div class="game-picker-grid">
+          <button type="button" class="sw-option game-choice-card" data-cs-game-pick="minecraft">
+            <div>
+              <strong>Minecraft</strong>
+              <small>Paper, Purpur, Fabric, NeoForge, Forge, Vanilla, Velocity &amp; Bedrock</small>
+            </div>
+          </button>
+          <button type="button" class="sw-option game-choice-card" data-cs-game-pick="palworld">
+            <div>
+              <strong>Palworld</strong>
+              <small>Steam Dedicated Server (UDP 8211)</small>
+            </div>
+          </button>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="cancel-create-step1-btn" class="btn ghost">Cancel</button>
+        </div>
+      </div>
+      <form id="create-server-form" class="hidden">
+        <div class="mini-row" style="margin-bottom:12px">
+          <div class="row-gap">
+            <span class="muted sm-text">Selected Game:</span>
+            <span id="cs-selected-game-badge" class="badge online">Minecraft</span>
+          </div>
+          <button type="button" id="cs-change-game-btn" class="btn ghost xs">&larr; Change Game</button>
+        </div>
+        <label><span>Server Name</span><input id="cs-name" type="text" required maxlength="48" placeholder="Survival with Friends" /></label>
+        <div id="cs-mc-sw-wrap">
+          <span class="field-label">Minecraft Server Software</span>
+          <div class="sw-picker eight">
+            <label class="sw-option"><input type="radio" name="software" value="paper" checked /><div><strong>Paper</strong><small>Fast Plugins</small></div></label>
+            <label class="sw-option"><input type="radio" name="software" value="purpur" /><div><strong>Purpur</strong><small>Paper + Extras</small></div></label>
+            <label class="sw-option"><input type="radio" name="software" value="velocity" /><div><strong>Velocity</strong><small>Proxy Network</small></div></label>
+            <label class="sw-option"><input type="radio" name="software" value="fabric" /><div><strong>Fabric</strong><small>Light Mods</small></div></label>
+            <label class="sw-option"><input type="radio" name="software" value="neoforge" /><div><strong>NeoForge</strong><small>Modern Mods</small></div></label>
+            <label class="sw-option"><input type="radio" name="software" value="forge" /><div><strong>Forge</strong><small>Classic Mods</small></div></label>
+            <label class="sw-option"><input type="radio" name="software" value="vanilla" /><div><strong>Vanilla</strong><small>Official</small></div></label>
+            <label class="sw-option"><input type="radio" name="software" value="bedrock" /><div><strong>Bedrock</strong><small>Native UDP</small></div></label>
+          </div>
+        </div>
+        <div class="two-col">
+          <label>
+            <span><span id="cs-version-label">Minecraft Version</span> <span id="cs-java-hint" class="badge neutral" style="margin-left:4px">Java 21</span></span>
+            <select id="cs-version" required></select>
+          </label>
+          <label><span id="cs-port-label">Server Port (auto-assigned)</span><input id="cs-port" type="number" min="1024" max="65535" value="25565" required /></label>
+        </div>
+        <label><span>Memory: <strong id="cs-ram-label">4096 MB (4.0 GB)</strong></span><input id="cs-ram" type="range" min="1024" max="16384" step="512" value="4096" /></label>
+        <label><span id="cs-motd-label">MOTD</span><input id="cs-motd" type="text" placeholder="Hosted on Crafty Neko" /></label>
+        <label id="cs-online-row" class="check-row"><input id="cs-online-mode" type="checkbox" checked /><span>Online Mode (Mojang auth)</span></label>
+        <label id="cs-eula-row" class="check-row"><input id="cs-eula" type="checkbox" required /><span>I accept the <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer">Minecraft EULA</a></span></label>
+        <div id="cs-error" class="alert error hidden"></div>
+        <div class="modal-actions">
+          <button type="button" id="cancel-create-btn" class="btn ghost">Cancel</button>
+          <button type="submit" id="submit-create-btn" class="btn primary">Create Server</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Install Modpack Modal -->
+  <div id="pack-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="card-head"><h2 id="pm-title">Install Modpack</h2><button id="close-pack-modal-btn" class="btn ghost sm">&times;</button></div>
+      <form id="pack-install-form">
+        <label><span>Server Name</span><input id="pm-name" type="text" required maxlength="48" /></label>
+        <label><span>Pack Version</span><select id="pm-version" required></select></label>
+        <div class="two-col">
+          <label><span>Port</span><input id="pm-port" type="number" min="1024" max="65535" value="25565" required /></label>
+          <label><span>Memory: <strong id="pm-ram-label">8192 MB (8.0 GB)</strong></span><input id="pm-ram" type="range" min="1024" max="16384" step="512" value="8192" /></label>
+        </div>
+        <label class="check-row"><input id="pm-online-mode" type="checkbox" checked /><span>Online Mode (Mojang auth)</span></label>
+        <label class="check-row"><input id="pm-eula" type="checkbox" required /><span>I accept the <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer">Minecraft EULA</a></span></label>
+        <div id="pm-error" class="alert error hidden"></div>
+        <div class="modal-actions">
+          <button type="button" id="cancel-pack-btn" class="btn ghost">Cancel</button>
+          <button type="submit" id="submit-pack-btn" class="btn primary">Install Modpack</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modrinth / CurseForge Version, Gallery & Install Modal -->
+  <div id="mr-ver-modal" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="card-head"><h2 id="mvm-title">Download / Install</h2><button id="close-mvm-btn" class="btn ghost sm">&times;</button></div>
+      <div id="mvm-gallery" class="gallery-strip hidden"></div>
+      <p id="mvm-desc" class="muted sm-text" style="margin-top:0"></p>
+      <label><span>Choose Version</span><select id="mvm-version"></select></label>
+      <div id="mvm-deps" class="alert warn hidden"></div>
+      <div id="mvm-install-row" style="margin-bottom:14px">
+        <label><span>Install to Server</span><select id="mvm-server"></select></label>
+        <label class="check-row sm-text" id="mvm-auto-deps-wrap" style="margin:0">
+          <input id="mvm-auto-deps" type="checkbox" checked />
+          <span>Auto-install required Modrinth dependencies</span>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <a id="mvm-direct-dl" href="#" target="_blank" rel="noopener noreferrer" class="btn ghost">Download to PC</a>
+        <button id="mvm-install-btn" type="button" class="btn primary">Install to Server</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- User / Role Permissions Modal -->
+  <div id="perm-modal" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="card-head"><h2 id="perm-modal-title">Edit Permissions</h2><button id="close-perm-modal-btn" class="btn ghost sm">&times;</button></div>
+      <div id="perm-modal-body"></div>
+      <div class="modal-actions">
+        <button id="cancel-perm-modal-btn" class="btn ghost">Cancel</button>
+        <button id="save-perm-modal-btn" class="btn primary">Save Permissions</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Change Own Password Modal -->
+  <div id="pw-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="card-head"><h2>Change Your Password</h2><button id="close-pw-modal-btn" class="btn ghost sm">&times;</button></div>
+      <form id="pw-form">
+        <label><span>Current Password</span><input id="pw-current" type="password" required autocomplete="current-password" /></label>
+        <label><span>New Password (min 6 chars)</span><input id="pw-new" type="password" required minlength="6" autocomplete="new-password" /></label>
+        <label><span>Confirm New Password</span><input id="pw-confirm" type="password" required minlength="6" autocomplete="new-password" /></label>
+        <div id="pw-error" class="alert error hidden"></div>
+        <div class="modal-actions">
+          <button type="button" id="cancel-pw-modal-btn" class="btn ghost">Cancel</button>
+          <button type="submit" class="btn primary">Update Password</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Admin Reset User Password Modal -->
+  <div id="admin-pw-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="card-head"><h2 id="admin-pw-title">Reset User Password</h2><button id="close-admin-pw-btn" class="btn ghost sm">&times;</button></div>
+      <form id="admin-pw-form">
+        <input id="admin-pw-user" type="hidden" />
+        <label><span>New Password (min 6 chars)</span><input id="admin-pw-new" type="password" required minlength="6" autocomplete="new-password" /></label>
+        <p class="muted sm-text" style="margin-top:0">All active sessions for this user will be immediately invalidated.</p>
+        <div class="modal-actions">
+          <button type="button" id="cancel-admin-pw-btn" class="btn ghost">Cancel</button>
+          <button type="submit" class="btn primary">Reset Password</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Console Shortcuts Modal -->
+  <div id="shortcuts-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="card-head"><h2 id="sc-modal-title">Edit Console Shortcuts</h2><button id="close-sc-modal-btn" class="btn ghost sm">&times;</button></div>
+      <p id="sc-modal-desc" class="muted sm-text">Customize the quick-action command buttons shown below the console.</p>
+      <div id="sc-rows" class="list-stack"></div>
+      <button type="button" id="sc-add-row-btn" class="btn ghost sm" style="margin-top:10px">+ Add Shortcut</button>
+      <div class="modal-actions">
+        <button id="cancel-sc-modal-btn" class="btn ghost">Cancel</button>
+        <button id="save-sc-modal-btn" class="btn primary">Save Shortcuts</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Text File Editor Modal -->
+  <div id="file-modal" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="card-head">
+        <div>
+          <code id="file-modal-title">file</code>
+          <span class="muted sm-text" style="margin-left:8px">Ctrl+S to save &bull; Tab indents</span>
+        </div>
+        <button id="close-file-modal-btn" class="btn ghost sm">&times;</button>
+      </div>
+      <textarea id="file-modal-editor" class="code-editor tall" spellcheck="false"></textarea>
+      <div class="modal-actions">
+        <button id="cancel-file-modal-btn" class="btn ghost">Close</button>
+        <button id="save-file-modal-btn" class="btn primary">Save Changes</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Command Palette Modal (Ctrl+K) -->
+  <div id="cmd-palette-modal" class="modal hidden">
+    <div class="modal-card palette-card">
+      <div class="search-row" style="margin-bottom:10px">
+        <input id="palette-input" type="text" placeholder="Jump to server, view, tab, or action... (Up/Down, Enter, Esc)" autocomplete="off" />
+        <button type="button" id="close-palette-btn" class="btn ghost sm">&times;</button>
+      </div>
+      <div id="palette-results" class="palette-results"></div>
+    </div>
+  </div>
+
+  <!-- Two-Factor Authentication (TOTP 2FA) Modal -->
+  <div id="totp-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="card-head">
+        <div class="row-gap">
+          <h2 style="margin:0">Two-Factor Authentication</h2>
+          <span id="totp-status-badge" class="badge offline">Disabled</span>
+        </div>
+        <button id="close-totp-modal-btn" class="btn ghost sm">&times;</button>
+      </div>
+      <p class="muted sm-text" style="margin-top:0">Protect your Crafty Neko account with time-based 6-digit codes (Google Authenticator, Authy, 1Password, Bitwarden).</p>
+
+      <div id="totp-setup-section">
+        <button type="button" id="totp-start-setup-btn" class="btn primary sm">Generate Authenticator Secret</button>
+        <div id="totp-pending-box" class="hidden" style="margin-top:12px">
+          <div class="list-item" style="margin-bottom:8px">
+            <div style="min-width:0">
+              <div class="muted sm-text">Setup Key (Base32 — enter manually in your authenticator app)</div>
+              <code id="totp-secret-code" style="font-size:0.95rem;letter-spacing:0.06em"></code>
+            </div>
+            <button type="button" id="totp-copy-secret-btn" class="btn ghost xs">Copy</button>
+          </div>
+          <div class="list-item" style="margin-bottom:12px">
+            <div style="min-width:0;overflow:hidden">
+              <div class="muted sm-text">otpauth:// URI</div>
+              <code id="totp-uri-code" class="trunc-text" style="display:block;max-width:410px"></code>
+            </div>
+            <button type="button" id="totp-copy-uri-btn" class="btn ghost xs">Copy</button>
+          </div>
+          <form id="totp-enable-form" class="search-row">
+            <input id="totp-enable-password" type="password" required autocomplete="current-password" placeholder="Current password..." />
+            <input id="totp-enable-code" type="text" inputmode="numeric" required maxlength="8" placeholder="Enter 6-digit code to verify..." />
+            <button type="submit" class="btn primary">Verify &amp; Enable 2FA</button>
+          </form>
+        </div>
+      </div>
+
+      <div id="totp-disable-section" class="hidden">
+        <form id="totp-disable-form">
+          <label><span>Confirm Current Password to Disable 2FA</span><input id="totp-disable-pw" type="password" required autocomplete="current-password" /></label>
+          <button type="submit" class="btn danger sm">Disable 2FA</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-stack" class="toast-stack"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

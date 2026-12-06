@@ -1,0 +1,3452 @@
+#!/usr/bin/env python3
+"""Crafty Neko external CLI controller (`crafty-neko` / `mc`).
+
+Manage every aspect of Crafty Neko servers, configurations, executables,
+themes, settings, files, worlds, mods/plugins, backups, schedules, webhooks,
+tunnels, Java runtimes, users, roles, and logs directly from the terminal.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import getpass
+import http.cookiejar
+import json
+import os
+import secrets
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+
+def _use_color(as_json: bool = False) -> bool:
+    return (not as_json) and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def _c(code: str, text: str, enabled: bool = True) -> str:
+    if not enabled or not text:
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _badge_color(state: str, enabled: bool) -> str:
+    low = (state or "").lower()
+    if low == "online":
+        return _c("32;1", state, enabled)
+    if low in ("starting", "stopping", "installing"):
+        return _c("33;1", state, enabled)
+    if "error" in low or "crash" in low:
+        return _c("31;1", state, enabled)
+    return _c("2", state, enabled)
+
+APP_DIR = Path(__file__).resolve().parent.parent
+PROG = Path(sys.argv[0]).name or "crafty-neko"
+
+THEMES = ("dark", "light", "cyber", "sunset", "aurora")
+CAT_MODES = ("off", "subtle", "cozy", "full")
+BROWSE_VIEWS = ("grid", "pictures", "list")
+AI_PROVIDERS = ("builtin", "gemini", "openai", "openrouter", "ollama")
+JVM_PRESETS = {
+    "standard": "",
+    "aikar": (
+        "-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 "
+        "-XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch "
+        "-XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M "
+        "-XX:G1ReservePercent=20 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 "
+        "-XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 "
+        "-XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 "
+        "-XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1"
+    ),
+    "zgc": "-XX:+UseZGC -XX:+ZGenerational -XX:+AlwaysPreTouch",
+}
+JAVA_MC_COMPAT = {
+    8: "MC 1.7.10 – 1.16.5",
+    17: "MC 1.18 – 1.20.4",
+    21: "MC 1.20.5 – 1.21.x / Velocity",
+    25: "ATM 11 / MC 26.x+",
+}
+
+TOPICS_HELP: dict[str, str] = {
+    "server": """Server Lifecycle & Power Commands:
+  {prog} list                              List servers, ports, launch target, and status
+  {prog} status <server>                   Show full details, players, and launch target
+  {prog} versions <software>               List Minecraft builds for a software loader
+  {prog} create-server [flags...]          Interactive or flag-driven server creation
+    (alias: `{prog} create server`)        Flags: --name N --software SW --version VER --port P
+                                                  --ram MB --motd M --offline --eula
+  {prog} import-modrinth <id> --name N     Import Modrinth modpack (--version-id --port --ram --eula)
+  {prog} import-curseforge <id> --name N   Import CurseForge modpack (--file-id --port --ram --eula)
+  {prog} import-url <url> --name N         Import .mrpack, .zip, or .tar.gz URL (--software --port --ram)
+  {prog} import-file <archive> --name N    Import .zip/.tar.gz server/save archive (--software --port --ram)
+  {prog} import-folder <dir> --name N      Copy & import existing local Palworld/MC folder
+  {prog} palworld check-update <server>    Check Steam AppID 2394010 for Palworld updates (no auto-update)
+  {prog} palworld update <server>          Manually update stopped Palworld server via DepotDownloader
+  {prog} clone <server> --name N           Clone server (--port P)
+  {prog} reinstall <server>                Switch/repair loader (--software SW --version V)
+  {prog} delete-server <server> --yes      Delete server & data permanently
+  {prog} start|stop|restart|kill <server>  Power control via running panel daemon
+  {prog} bulk start_all|stop_all|restart_all
+  {prog} hook <server> [--regenerate]      Print or rotate external hook URLs""",
+    "config": """Server Configuration & Startup Executables:
+  {prog} config get <server>               Show all server configuration values
+  {prog} config set <server> [options]     Change any setting:
+      --name NAME --port PORT --ram MB --java 8|17|21|25|0
+      --launch-mode jar|args_file|script|binary|custom --launch-target PATH
+      --jvm-args "..." --jvm-preset standard|aikar|zgc
+      --auto-start true|false --auto-restart true|false
+      --idle-stop MIN --restart-hours HR
+      --backup-enabled true|false --backup-interval HR --backup-keep N
+  {prog} exec list <server>                Scan server folder for selectable executables
+  {prog} exec set <server> <target>        Switch startup executable (--mode optional)
+  {prog} exec detect <server>              Auto-detect & save best startup executable""",
+    "exec": """Server Startup Executable Commands:
+  {prog} exec list <server>                Scan server folder (.jar, unix_args.txt, .sh/.bat, binary)
+  {prog} exec set <server> <target> [--mode jar|args_file|script|binary|custom]
+  {prog} exec detect <server>              Auto-detect and save launch target""",
+    "theme": """Theme Commands (syncs immediately to web UI):
+  {prog} theme list                        Show available themes (dark, light, cyber, sunset, aurora)
+  {prog} theme get                         Show current default theme
+  {prog} theme set <theme>                 Switch default theme
+  {prog} neko [off|subtle|cozy|full]       Show or switch Cat Aesthetics mode""",
+    "settings": """Global Panel Settings, Branding & Shortcuts:
+  {prog} setting list [--show-secrets]     List all panel settings
+  {prog} setting get <key>                 Read one setting value
+  {prog} setting set <key> <value> [--raw] Update any panel setting
+  {prog} shortcuts list                    Show console quick-command buttons
+  {prog} shortcuts add <label> <cmd>       Add a console shortcut
+  {prog} shortcuts remove <label>          Remove a console shortcut
+  {prog} neko [off|subtle|cozy|full]       Show or switch Cat Aesthetics mode""",
+    "panel": """Panel Information & Branding:
+  {prog} panel info                        Show panel name, version, channel, port, & systemd status
+  {prog} panel set-name "<name>"           Change displayed panel brand name
+  {prog} panel set-version "<ver>"         Change displayed panel version
+  {prog} panel set-port <port>             Change HTTP port in DB (restart Beta/Stable service to apply)""",
+    "about": """About & Contact Information:
+  {prog} about get                         View owner, email, contact, and bio
+  {prog} about set [--owner N] [--email E] [--contact C] [--bio B]""",
+    "props": """server.properties & Player Moderation:
+  {prog} props list <server>
+  {prog} props get <server> <key>
+  {prog} props set <server> <key>=<value> [<key2>=<value2> ...]
+  {prog} props motd <server> "<text>"
+  {prog} players list <server>
+  {prog} players op|deop|kick|ban|pardon|whitelist_add|whitelist_remove <server> <player> [reason]""",
+    "players": """Player Management:
+  {prog} players list <server>
+  {prog} players op|deop|kick|ban|pardon|whitelist_add|whitelist_remove|gamemode_survival|gamemode_creative|gamemode_spectator <server> <player> [reason]""",
+    "world": """Worlds Manager:
+  {prog} world list <server>
+  {prog} world switch <server> <world_name>
+  {prog} world upload <server> <zip_path> [--name NAME]
+  {prog} world reset <server> <all|overworld|nether|end> --yes""",
+    "addon": """Mods, Plugins & Datapacks:
+  {prog} addon list <server>
+  {prog} addon search <query> [--source modrinth|curseforge] [--type mod|plugin|datapack|resourcepack|shader] [--mc VER] [--loader L]
+  {prog} addon install <server> <project_id> [--type mod] [--version VID] [--no-deps]
+  {prog} addon toggle <server> <filename>
+  {prog} addon remove <server> <filename> --yes
+  {prog} addon updates <server>""",
+    "modpack": """In-Place Modpack Updater (Beta channel):
+  {prog} modpack link <server> <modrinth|curseforge> <project_id>
+  {prog} modpack updates <server>
+  {prog} modpack update <server> <version_id> [--no-preserve-configs]""",
+    "files": """Scoped Server File Manager:
+  {prog} files list <server> [dir]
+  {prog} files read <server> <path>
+  {prog} files write <server> <path> <local_file|->
+  {prog} files mkdir <server> <path>
+  {prog} files rename <server> <old_path> <new_name>
+  {prog} files delete <server> <path> --yes
+  {prog} files zip <server> <path>
+  {prog} files unzip <server> <zip_path>""",
+    "backup": """Backups & Cloud Sync:
+  {prog} backup <server>                         Create backup now
+  {prog} backup list <server>                    List server backups
+  {prog} backup restore <server> <file> --yes    Restore backup (server stopped)
+  {prog} backup delete <server> <file> --yes     Delete backup archive
+  {prog} cloud get|set|test|sync                 Offsite S3/R2/WebDAV/rclone sync (Beta)""",
+    "schedule": """Scheduled Automation Tasks:
+  {prog} schedule list [server]
+  {prog} schedule add <server> --name N --action command|restart|backup|start|stop [--payload CMD] [--type interval|daily] [--interval MIN] [--time HH:MM] [--disabled]
+  {prog} schedule enable|disable|delete <schedule_id>""",
+    "webhook": """Outgoing Alert Webhooks (Discord / Slack / Custom HTTP):
+  {prog} webhook list
+  {prog} webhook add --name N --url URL [--type discord|slack|custom] [--events start,stop,crash,backup] [--server SID]
+  {prog} webhook enable|disable|test|delete <webhook_id>""",
+    "tunnel": """Public Tunnels & Networking:
+  {prog} tunnel status
+  {prog} tunnel address [addr]
+  {prog} tunnel autostart on|off
+  {prog} tunnel start|stop <playit|bore> [port]  (requires `{prog} login`)""",
+    "java": """Portable Adoptium Java Manager:
+  {prog} java list
+  {prog} java install <8|17|21|25>
+  {prog} java remove <8|17|21|25>""",
+    "users": """Users, Roles (RBAC) & Passwords:
+  {prog} users                                   List accounts
+  {prog} user add <username> [--role admin|user] [--password PW]
+  {prog} user role <username> <admin|user>
+  {prog} user perms <username> <server> [--start 0|1] [--console 0|1] [--mods 0|1] [--files 0|1] [--backups 0|1] [--clear]
+  {prog} user assign-role <username> <role_ids_csv>
+  {prog} user delete <username> --yes
+  {prog} reset-password [username] [--disable-2fa]
+  {prog} role list|create|perms|delete""",
+    "logs": """Console, Audit Logs, Crash Reports & Archives:
+  {prog} cmd <server> <mc command...>            Send console command (requires `{prog} login`)
+  {prog} console <server> [--lines 100]          View console tail
+  {prog} logs audit [--limit 50] [--cat C] [--search Q]
+  {prog} logs prune <days|all>
+  {prog} logs crash <server> [--read FILE]
+  {prog} logs share <server> [--crash FILE]
+  {prog} logs archived|search <server> ...       Search rotated .log.gz archives (Beta)""",
+    "ai": """AI Helper & Automated Diagnostics:
+  {prog} ai                                      Show current AI provider/model status
+  {prog} ai set <builtin|gemini|openai|openrouter|ollama> [--model M] [--key K | --clear-key] [--url U]
+  {prog} ai diagnose <server> [--crash FILE]     Run zero-key log/crash/mod diagnostics
+  {prog} ai ask <server> <question...>           Ask the AI helper about a server""",
+    "service": """Panel Service, Stats & Health Diagnostics:
+  {prog} stats | dashboard | top                 Host CPU/RAM/disk, active servers, players & IPs
+  {prog} doctor | health                         Verify Python, SQLite DB, systemd unit, disk, Java & tunnels
+  {prog} storage                                 Show disk usage across servers, backups & Java runtimes
+  {prog} service status|start|stop|restart|logs [--lines N]
+  {prog} metrics [token [--show|--rotate]]       Show or rotate Prometheus /api/metrics endpoint""",
+    "diagnostics": """Quick Configs, Server Icon, 2FA, Docs & Tab Completion:
+  {prog} quickconfig <server> list|read|write    Edit bukkit.yml, paper-global.yml, purpur.yml, etc.
+  {prog} icon <server> set <png_path> | clear    Set or clear 64x64 server-icon.png
+  {prog} 2fa status [username] | disable <user> --yes
+  {prog} attach <server>                         Interactive live console session (`/detach` to exit)
+  {prog} shell                                   Interactive terminal REPL + menu
+  {prog} docs [topic | search <keyword>]         Read built-in guides or search CLI commands
+  {prog} search <keyword>                        Search all CLI commands & documentation
+  {prog} completion bash|zsh|install             Print or install shell tab completion""",
+}
+
+
+def _import_backend() -> tuple[Any, Any, Any, Any]:
+    if str(APP_DIR) not in sys.path:
+        sys.path.insert(0, str(APP_DIR))
+    import db  # noqa: E402
+    import mc_api  # noqa: E402
+    import runtime_mgr  # noqa: E402
+    import server_mgr  # noqa: E402
+
+    db.init_db()
+    return db, mc_api, runtime_mgr, server_mgr
+
+
+def _panel_port(db: Any) -> int:
+    default_port = "8081" if "beta" in str(APP_DIR).lower() else "8080"
+    return int(os.environ.get("CRAFTY_NEKO_PORT") or db.get_setting("panel_port", default_port) or default_port)
+
+
+def _base_url(db: Any) -> str:
+    port = _panel_port(db)
+    return (os.environ.get("CRAFTY_NEKO_URL") or f"http://127.0.0.1:{port}").rstrip("/")
+
+
+def _is_beta(db: Any, server_mgr: Any) -> bool:
+    return "bedrock" in getattr(server_mgr, "ALLOWED_SOFTWARE", ()) or hasattr(
+        server_mgr.ServerManager, "check_modpack_updates"
+    )
+
+
+def _session_file(port: int) -> Path:
+    cfg_dir = Path.home() / ".config" / "crafty-neko"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(cfg_dir, 0o700)
+    except OSError:
+        pass
+    return cfg_dir / f"session-{port}.json"
+
+
+def _load_saved_session(port: int) -> dict[str, Any] | None:
+    p = _session_file(port)
+    if not p.is_file():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _save_session(port: int, payload: dict[str, Any]) -> None:
+    p = _session_file(port)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    data = json.dumps(payload, indent=2).encode("utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    os.replace(tmp, p)
+
+
+def _opener_for(url: str) -> urllib.request.OpenerDirector:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.hostname in ("127.0.0.1", "localhost", "::1"):
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener()
+
+
+def _http_json(
+    base_url: str,
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    cookie_header: str = "",
+    extra_headers: dict[str, str] | None = None,
+    timeout: int = 25,
+) -> tuple[int, Any, Any]:
+    url = f"{base_url}{path}"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {
+        "Origin": base_url,
+        "Referer": f"{base_url}/",
+        "User-Agent": "CraftyNeko-CLI/1.09",
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+    opener = _opener_for(url)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read()
+            txt = raw.decode("utf-8", errors="replace") if raw else "{}"
+            try:
+                return resp.status, json.loads(txt), resp.headers
+            except Exception:
+                return resp.status, txt, resp.headers
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        txt = raw.decode("utf-8", errors="replace")
+        try:
+            err_obj = json.loads(txt)
+            msg = err_obj.get("error") or err_obj
+        except Exception:
+            err_obj = txt
+            msg = txt or str(exc)
+        raise _HttpCliError(exc.code, str(msg), err_obj) from exc
+
+
+class _HttpCliError(RuntimeError):
+    def __init__(self, code: int, message: str, payload: Any = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.payload = payload
+
+
+def _call_hook(base_url: str, server_id: str, action: str, token: str) -> dict[str, Any]:
+    timeout = 180 if action == "backup" else 25
+    try:
+        _, res, _ = _http_json(
+            base_url,
+            "POST",
+            f"/api/hooks/{urllib.parse.quote(server_id)}/{urllib.parse.quote(action)}",
+            body={},
+            extra_headers={
+                "X-Crafty-Neko-Token": token,
+            },
+            timeout=timeout,
+        )
+        return res if isinstance(res, dict) else {}
+    except _HttpCliError as exc:
+        raise SystemExit(f"Error ({exc.code}): {exc}") from exc
+    except urllib.error.URLError as exc:
+        raise SystemExit(f"Could not reach panel daemon at {base_url}: {exc.reason}") from exc
+
+
+def _resolve_server(db: Any, target: str = "") -> tuple[dict[str, Any], str]:
+    servers = db.list_servers()
+    if not servers:
+        raise SystemExit(f"No servers configured yet. Run `{PROG} create` to add one.")
+    low = target.strip().lower()
+    if not low:
+        if len(servers) == 1:
+            return servers[0], _base_url(db)
+        names = ", ".join(f"{s['name']} ({s['id']})" for s in servers[:6])
+        raise SystemExit(f"Multiple servers configured ({names}). Specify a server name/ID or run `{PROG} list`.")
+    exact = [s for s in servers if s["id"].lower() == low or s["name"].lower() == low]
+    if len(exact) == 1:
+        srv = exact[0]
+    else:
+        partial = [s for s in servers if s["id"].lower().startswith(low) or low in s["name"].lower()]
+        if len(partial) == 1:
+            srv = partial[0]
+        elif len(partial) > 1:
+            names = ", ".join(f"{s['name']} ({s['id']})" for s in partial)
+            raise SystemExit(f"Ambiguous server '{target}'. Matches: {names}")
+        else:
+            candidates = [s["name"] for s in servers] + [s["id"] for s in servers]
+            close = difflib.get_close_matches(target.strip(), candidates, n=3, cutoff=0.45)
+            hint = f" Did you mean: {', '.join(close)}?" if close else f" Run `{PROG} list` to see all servers."
+            raise SystemExit(f"Server '{target}' not found.{hint}")
+    return srv, _base_url(db)
+
+
+def _live_daemon_state(base_url: str, srv: dict[str, Any]) -> dict[str, Any] | None:
+    tok = srv.get("action_token") or ""
+    if not tok:
+        return None
+    try:
+        res = _call_hook(base_url, srv["id"], "status", tok)
+        return res.get("server") or {}
+    except SystemExit:
+        return None
+
+
+def _ensure_stopped(db: Any, srv: dict[str, Any], action_desc: str) -> None:
+    if srv.get("install_state") == "installing":
+        raise SystemExit(f"Server '{srv['name']}' is currently installing.")
+    st = _live_daemon_state(_base_url(db), srv)
+    if st and st.get("state") in ("online", "starting", "stopping"):
+        raise SystemExit(
+            f"Server '{srv['name']}' is {st['state']} in the panel daemon. "
+            f"Stop it first (`{PROG} stop {srv['id']}`) before {action_desc}."
+        )
+
+
+def _require_confirm(yes: bool, prompt_text: str) -> None:
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        raise SystemExit("Destructive operation requires --yes in non-interactive shells.")
+    ans = input(f"{prompt_text} [y/N]: ").strip().lower()
+    if ans not in ("y", "yes"):
+        raise SystemExit("Cancelled.")
+
+
+def _parse_bool(raw: str) -> bool:
+    v = raw.strip().lower()
+    if v in ("1", "true", "yes", "on"):
+        return True
+    if v in ("0", "false", "no", "off"):
+        return False
+    raise SystemExit(f"Invalid boolean '{raw}'. Use true/false or on/off.")
+
+
+def _print_out(data: Any, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(data, indent=2, default=str))
+
+
+def _require_daemon_session(db: Any) -> tuple[str, str]:
+    port = _panel_port(db)
+    base_url = _base_url(db)
+    sess = _load_saved_session(port)
+    if not sess or not sess.get("cookie_header"):
+        raise SystemExit(
+            f"This live daemon command requires an active CLI login.\n"
+            f"Run: {PROG} login"
+        )
+    return base_url, str(sess["cookie_header"])
+
+
+def _call_daemon_api(
+    db: Any,
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    timeout: int = 30,
+) -> Any:
+    base_url, cookie_hdr = _require_daemon_session(db)
+    try:
+        _, data, _ = _http_json(
+            base_url, method, path, body=body, cookie_header=cookie_hdr, timeout=timeout
+        )
+        return data
+    except _HttpCliError as exc:
+        if exc.code == 401:
+            raise SystemExit(f"CLI session expired or invalid. Run `{PROG} login` again.") from exc
+        raise SystemExit(f"API error ({exc.code}): {exc}") from exc
+    except urllib.error.URLError as exc:
+        raise SystemExit(f"Could not reach panel daemon at {base_url}: {exc.reason}") from exc
+
+
+def _wait_for_install(db: Any, mgr: Any, server_id: str, as_json: bool) -> dict[str, Any]:
+    rt = mgr._rt(server_id)
+    last_seq = 0
+    while True:
+        with rt.lock:
+            new_lines = [(seq, ln) for seq, ln in rt.console if seq > last_seq]
+        for seq, ln in new_lines:
+            last_seq = seq
+            if not as_json:
+                print(ln, flush=True)
+        cur = db.get_server(server_id)
+        if not cur or cur.get("install_state") != "installing":
+            return cur or {}
+        time.sleep(0.35)
+
+
+def _infer_exec_mode(rel_path: str, is_beta: bool) -> str:
+    low = rel_path.strip().replace("\\", "/").lstrip("/").lower()
+    base = low.split("/")[-1]
+    if base in ("unix_args.txt", "win_args.txt") or (base.endswith("_args.txt") and base != "user_jvm_args.txt"):
+        return "args_file"
+    if base.endswith(".jar"):
+        return "jar"
+    if base.endswith((".sh", ".bat", ".cmd")):
+        return "script"
+    if base in ("palserver-linux-shipping", "palserver.exe"):
+        return "binary"
+    if base in ("bedrock_server", "bedrock_server.exe"):
+        return "binary" if is_beta else "custom"
+    return "custom"
+
+
+def _scan_executables(sdir: Path, srv: dict[str, Any], is_beta: bool) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(mode: str, rel: str, exists: bool = True) -> None:
+        key = (mode, rel)
+        if not rel or key in seen:
+            return
+        seen.add(key)
+        found.append({
+            "mode": mode,
+            "target": rel,
+            "active": mode == (srv.get("launch_mode") or "jar") and rel == (srv.get("launch_target") or ""),
+            "exists": exists,
+        })
+
+    if sdir.is_dir():
+        for entry in sorted(sdir.iterdir(), key=lambda p: p.name.lower()):
+            if entry.is_dir():
+                continue
+            low = entry.name.lower()
+            if low.endswith(".jar") and "installer" not in low:
+                add("jar", entry.name)
+            elif low.endswith((".sh", ".bat", ".cmd")):
+                add("script", entry.name)
+            elif low in ("bedrock_server", "bedrock_server.exe"):
+                add("binary" if is_beta else "custom", entry.name)
+            elif low.endswith("_args.txt") and low != "user_jvm_args.txt":
+                add("args_file", entry.name)
+
+        for pal_rel in ("Pal/Binaries/Linux/PalServer-Linux-Shipping", "PalServer.exe", "PalServer.sh"):
+            cand = sdir / pal_rel
+            if cand.is_file():
+                add("script" if pal_rel.endswith(".sh") else "binary", pal_rel)
+
+        for base_sub in ("libraries/net/neoforged/neoforge", "libraries/net/minecraftforge/forge"):
+            sub_root = sdir / base_sub
+            if sub_root.is_dir():
+                for child in sorted(sub_root.iterdir()):
+                    if child.is_dir():
+                        for args_name in ("unix_args.txt", "win_args.txt"):
+                            cand = child / args_name
+                            if cand.is_file():
+                                add("args_file", cand.relative_to(sdir).as_posix())
+
+    cur_target = srv.get("launch_target") or ""
+    if cur_target:
+        cur_mode = srv.get("launch_mode") or "jar"
+        add(cur_mode, cur_target, exists=(sdir / cur_target).exists())
+    return found
+
+
+def _print_overview_help(db: Any, server_mgr: Any) -> None:
+    name = db.get_setting("panel_name", "Crafty Neko")
+    ver = db.get_setting("panel_version", "1.09")
+    beta_tag = " (Beta)" if _is_beta(db, server_mgr) else ""
+    clr = _use_color(False)
+    print(f"""{_c('1;36', f'{name} v{ver}{beta_tag}', clr)} — Full Linux CLI (`{PROG}`)
+
+{_c('1', 'Everyday Quick Start:', clr)}
+  {PROG} shell                          Interactive CLI shell + numbered quick menu
+  {PROG} list | ls                      List servers, ports, RAM & live status
+  {PROG} create [--name ...]            Guided server creation (or flags for scripting)
+  {PROG} start|stop|restart [server]    Power control (auto-picks if only 1 server exists)
+  {PROG} console [server] [-f]          View or live-follow (`-f`) server console
+  {PROG} attach [server]                Live interactive console session (`/detach` to exit)
+  {PROG} theme [dark|light|cyber|sunset|aurora]   View or switch panel theme live
+  {PROG} stats | doctor                 Host CPU/RAM/IPs overview or full health check
+  {PROG} docs [topic] | search <word>   Browse built-in guides or search CLI commands
+
+{_c('1', 'Full Site Control Groups:', clr)}
+  {_c('36', 'Servers:', clr)}      list, status, versions, create, delete, clone, reinstall, bulk, hook
+                 import-modrinth, import-curseforge, import-url, import-file
+  {_c('36', 'Config:', clr)}       config get|set, exec list|set|detect, quickconfig (qc), icon set|clear
+  {_c('36', 'Gameplay:', clr)}     props, players list|online|<action>, world list|switch|upload|download|reset
+  {_c('36', 'Addons:', clr)}       addon list|search|install|toggle|remove|updates, modpack (Beta)
+  {_c('36', 'Operations:', clr)}   files, backup, cloud (Beta), schedule, webhook, tunnel, storage, metrics
+  {_c('36', 'AI & Logs:', clr)}    ai status|set|diagnose|ask, cmd, console, logs audit|prune|crash|share|archived|search
+  {_c('36', 'System:', clr)}       service status|start|stop|restart|logs, java list|install|remove,
+                 users, user, role, 2fa, reset-password, login, logout, whoami,
+                 setting (get/set), view, port, name, curseforge, shortcuts, panel, about, completion
+
+Run `{PROG} help <topic>` (server, config, exec, props, players, world, addon, modpack,
+files, backup, schedule, webhook, tunnel, java, users, theme, settings, panel, about,
+logs, ai, service, diagnostics) or `{PROG} manual` for the complete reference.""")
+
+
+# ---- Command Handlers ----
+
+def _cmd_manual() -> None:
+    man_path = APP_DIR / "COMMANDS.md"
+    if not man_path.is_file():
+        raise SystemExit(f"Manual not found at {man_path}")
+    text = man_path.read_text(encoding="utf-8")
+    if sys.stdout.isatty():
+        pager = os.environ.get("PAGER") or ("less -R" if shutil.which("less") else "")
+        if pager:
+            try:
+                proc = subprocess.run(shlex.split(pager), input=text, text=True)
+                if proc.returncode == 0:
+                    return
+            except Exception:
+                pass
+    print(text)
+
+
+def _cmd_login(db: Any, args: list[str]) -> None:
+    p = argparse.ArgumentParser(prog=f"{PROG} login")
+    p.add_argument("--user", "-u", default="")
+    p.add_argument("--password", "-p", default="")
+    p.add_argument("--totp", default="")
+    ns = p.parse_args(args)
+
+    username = ns.user.strip()
+    if not username:
+        if not sys.stdin.isatty():
+            raise SystemExit("Pass --user <username> in non-interactive shells.")
+        username = input("Username: ").strip()
+    password = ns.password
+    if not password:
+        if not sys.stdin.isatty():
+            raise SystemExit("Pass --password <pw> or run interactively.")
+        password = getpass.getpass(f"Password for {username}: ")
+
+    base_url = _base_url(db)
+    port = _panel_port(db)
+    payload: dict[str, Any] = {"username": username, "password": password}
+    if ns.totp.strip():
+        payload["totp_code"] = ns.totp.strip()
+
+    try:
+        _, data, hdrs = _http_json(base_url, "POST", "/api/auth/login", body=payload)
+    except _HttpCliError as exc:
+        if exc.code == 401 and isinstance(exc.payload, dict) and exc.payload.get("totp_required"):
+            code = ns.totp.strip() or (input("2FA 6-digit code: ").strip() if sys.stdin.isatty() else "")
+            if not code:
+                raise SystemExit("2FA code required (--totp 123456).") from exc
+            payload["totp_code"] = code
+            try:
+                _, data, hdrs = _http_json(base_url, "POST", "/api/auth/login", body=payload)
+            except _HttpCliError as exc2:
+                raise SystemExit(f"Login failed ({exc2.code}): {exc2}") from exc2
+        else:
+            raise SystemExit(f"Login failed ({exc.code}): {exc}") from exc
+    except urllib.error.URLError as exc:
+        raise SystemExit(f"Could not reach panel daemon at {base_url}: {exc.reason}") from exc
+
+    set_cookies = hdrs.get_all("Set-Cookie") or []
+    pairs = []
+    for sc in set_cookies:
+        kv = sc.split(";", 1)[0].strip()
+        if "=" in kv:
+            pairs.append(kv)
+    if not pairs:
+        raise SystemExit("Server did not return a session cookie.")
+    cookie_header = "; ".join(pairs)
+    _save_session(port, {"base_url": base_url, "cookie_header": cookie_header, "username": data.get("username", username)})
+    print(f"Signed in to {base_url} as '{data.get('username', username)}' (role={data.get('role', '?')}).")
+
+
+def _cmd_logout(db: Any) -> None:
+    port = _panel_port(db)
+    base_url = _base_url(db)
+    sess = _load_saved_session(port)
+    if sess and sess.get("cookie_header"):
+        try:
+            _http_json(base_url, "POST", "/api/auth/logout", body={}, cookie_header=str(sess["cookie_header"]))
+        except Exception:
+            pass
+    p = _session_file(port)
+    p.unlink(missing_ok=True)
+    print(f"Cleared CLI session for port {port}.")
+
+
+def _cmd_whoami(db: Any, as_json: bool) -> None:
+    port = _panel_port(db)
+    base_url = _base_url(db)
+    sess = _load_saved_session(port)
+    cookie_hdr = str((sess or {}).get("cookie_header") or "")
+    try:
+        _, st, _ = _http_json(base_url, "GET", "/api/auth/status", cookie_header=cookie_hdr)
+    except Exception as exc:
+        st = {"reachable": False, "error": str(exc)}
+    if as_json:
+        _print_out(st, True)
+        return
+    if not st.get("reachable", True):
+        print(f"Panel daemon unreachable at {base_url}: {st.get('error')}")
+        return
+    if st.get("authenticated"):
+        print(f"Authenticated at {base_url} as '{st.get('username')}' (role={st.get('role')}).")
+    else:
+        print(f"Not logged in at {base_url}. Run `{PROG} login` for live console/tunnel controls.")
+
+
+def _cmd_list(db: Any, as_json: bool) -> None:
+    base_url = _base_url(db)
+    servers = db.list_servers()
+    enriched = []
+    for s in servers:
+        row = dict(s)
+        row.pop("action_token", None)
+        st = _live_daemon_state(base_url, s)
+        if st:
+            row["live_state"] = st.get("state", "?")
+            row["online_count"] = st.get("online_count", 0)
+            row["online_players"] = st.get("online_players", [])
+        else:
+            row["live_state"] = "unknown (panel stopped)" if s.get("install_state") == "ready" else s.get("install_state")
+            row["online_count"] = 0
+            row["online_players"] = []
+        enriched.append(row)
+
+    if as_json:
+        _print_out({"servers": enriched}, True)
+        return
+    if not enriched:
+        print(f"No servers created yet. Run `{PROG} create` to add one.")
+        return
+    clr = _use_color(as_json)
+    print(_c("1", f"{'ID':<25} {'NAME':<22} {'SW/VER':<15} {'PORT':<6} {'RAM':<7} {'STATE':<22} {'TARGET'}", clr))
+    print("-" * 116)
+    for r in enriched:
+        swv = f"{r['software']} {r['mc_version']}"[:14]
+        raw_st = f"{r['live_state']} ({r['online_count']})" if r["live_state"] == "online" else str(r["live_state"])
+        st_lbl = _badge_color(raw_st[:21], clr)
+        pad = " " * max(1, 22 - len(raw_st[:21]))
+        tgt = f"[{r.get('launch_mode', 'jar')}] {r.get('launch_target', '')}"
+        print(f"{r['id']:<25} {r['name'][:21]:<22} {swv:<15} {r['port']:<6} {r['memory_mb']}M  {st_lbl}{pad}{tgt}")
+
+
+def _cmd_create_server(db: Any, mc_api: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    allowed_sw = getattr(server_mgr, "ALLOWED_SOFTWARE", ("paper", "purpur", "fabric", "neoforge", "forge", "vanilla"))
+    p = argparse.ArgumentParser(prog=f"{PROG} create-server")
+    p.add_argument("--name", "-n", default="")
+    p.add_argument("--software", "-s", default="")
+    p.add_argument("--version", "-v", default="")
+    p.add_argument("--port", "-p", type=int, default=0)
+    p.add_argument("--ram", "-m", type=int, default=4096)
+    p.add_argument("--motd", default="")
+    p.add_argument("--offline", action="store_true", help="Disable online-mode Mojang auth")
+    p.add_argument("--eula", action="store_true", help="Accept Minecraft EULA (https://aka.ms/MinecraftEULA)")
+    ns = p.parse_args(args)
+
+    name = ns.name.strip()
+    sw = ns.software.strip().lower()
+    ver = ns.version.strip()
+    start_port = 8211 if sw == "palworld" else (19132 if sw == "bedrock" else 25565)
+    port = ns.port or db.get_next_available_port(start_port)
+    ram = ns.ram
+    eula = ns.eula
+    online_mode = not ns.offline
+
+    if (not name or not sw or (not ver and sw != "palworld")) and sys.stdin.isatty():
+        print("Crafty Neko — Create Game Server")
+        if not name:
+            name = input("Server name: ").strip()
+        if not sw:
+            sw = (input(f"Software ({'/'.join(allowed_sw)}) [paper]: ").strip() or "paper").lower()
+        if not ns.port:
+            start_port = 8211 if sw == "palworld" else (19132 if sw == "bedrock" else 25565)
+            port = db.get_next_available_port(start_port)
+        if not ver:
+            try:
+                vers = mc_api.list_versions(sw)
+                print(f"Latest versions for {sw}: {', '.join(vers[:10])}")
+                default_v = vers[0] if vers else ("latest" if sw == "palworld" else "1.21.4")
+            except Exception:
+                default_v = "latest" if sw == "palworld" else "1.21.4"
+            v_lbl = "Version" if sw == "palworld" else "Minecraft version"
+            ver = input(f"{v_lbl} [{default_v}]: ").strip() or default_v
+        if not ns.port:
+            port_in = input(f"Port [{port}]: ").strip()
+            if port_in:
+                port = int(port_in)
+        if "--ram" not in args and "-m" not in args:
+            if sw == "palworld":
+                ram = min(8192, server_mgr.runtime_mgr.get_recommended_max_ram_mb())
+            ram_in = input(f"Memory MB [{ram}]: ").strip()
+            if ram_in:
+                ram = int(ram_in)
+        if sw == "palworld":
+            eula = True
+        elif not eula:
+            ans = input("Accept Minecraft EULA (https://aka.ms/MinecraftEULA)? [y/N]: ").strip().lower()
+            eula = ans in ("y", "yes")
+    elif sw == "palworld":
+        if not ver:
+            ver = "latest"
+        if "--ram" not in args and "-m" not in args:
+            ram = min(8192, server_mgr.runtime_mgr.get_recommended_max_ram_mb())
+        eula = True
+
+    if not name or not sw or not ver:
+        raise SystemExit(
+            f"Usage: {PROG} create-server --name NAME --software paper --version 1.21.4 [--port 25565] [--ram 4096] --eula\n"
+            f"   or: {PROG} create-server --name \"Pal Island\" --software palworld [--port 8211] [--ram 8192]"
+        )
+    if not eula:
+        raise SystemExit("You must accept the Minecraft EULA (pass --eula).")
+
+    payload: dict[str, Any] = {
+        "name": name,
+        "software": sw,
+        "mc_version": ver,
+        "port": port,
+        "memory_mb": ram,
+        "online_mode": online_mode,
+        "eula_accepted": True,
+    }
+    if ns.motd.strip():
+        payload["motd"] = ns.motd.strip()
+
+    mgr = server_mgr.ServerManager(start_workers=False)
+    created = mgr.create_server(payload, actor="linux-console")
+    if not as_json:
+        print(f"Created server record '{created['name']}' ({created['id']}). Installing...")
+    final_srv = _wait_for_install(db, mgr, created["id"], as_json)
+    if final_srv.get("install_state") == "error":
+        raise SystemExit(f"Install failed: {final_srv.get('install_error')}")
+    if as_json:
+        _print_out({"server": final_srv}, True)
+    else:
+        print(
+            f"[READY] {final_srv['name']} ({final_srv['id']}) | {final_srv['software']} {final_srv['mc_version']} "
+            f"| port={final_srv['port']} | [{final_srv['launch_mode']}] {final_srv['launch_target']}"
+        )
+
+
+def _cmd_import_pack(kind: str, db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    p = argparse.ArgumentParser(prog=f"{PROG} import-{kind}")
+    p.add_argument("target", help="Modrinth ID, CurseForge ID, URL, archive path, or local folder path")
+    p.add_argument("--name", "-n", required=True)
+    p.add_argument("--software", choices=("auto", "palworld", "minecraft"), default="auto")
+    p.add_argument("--version-id", default="", help="Modrinth version ID")
+    p.add_argument("--file-id", type=int, default=0, help="CurseForge file ID")
+    p.add_argument("--port", type=int, default=0)
+    p.add_argument("--ram", type=int, default=0)
+    p.add_argument("--motd", default="")
+    p.add_argument("--offline", action="store_true")
+    p.add_argument("--eula", action="store_true")
+    ns = p.parse_args(args)
+    if kind in ("modrinth", "curseforge") and not ns.eula:
+        raise SystemExit("You must pass --eula to accept the Minecraft EULA.")
+    if ns.software == "minecraft" and not ns.eula:
+        raise SystemExit("You must pass --eula to accept the Minecraft EULA.")
+
+    def_port = 8211 if ns.software == "palworld" else 25565
+    port = ns.port or db.get_next_available_port(def_port)
+    ram = ns.ram or (8192 if ns.software == "palworld" else 4096)
+    payload: dict[str, Any] = {
+        "name": ns.name.strip(),
+        "software": ns.software,
+        "port": port,
+        "memory_mb": ram,
+        "online_mode": not ns.offline,
+        "eula_accepted": True if (ns.software in ("palworld", "auto") or ns.eula) else False,
+    }
+    if ns.motd.strip():
+        payload["motd"] = ns.motd.strip()
+
+    mgr = server_mgr.ServerManager(start_workers=False)
+    if kind == "modrinth":
+        payload["project_id"] = ns.target
+        if ns.version_id:
+            payload["version_id"] = ns.version_id
+        created = mgr.create_from_modrinth_pack(payload, actor="linux-console")
+    elif kind == "curseforge":
+        payload["mod_id"] = int(ns.target)
+        payload["file_id"] = int(ns.file_id)
+        created = mgr.create_from_curseforge_pack(payload, actor="linux-console")
+    elif kind == "folder":
+        payload["source_path"] = str(Path(ns.target).expanduser())
+        created = mgr.import_local_folder(payload, actor="linux-console")
+    elif kind == "file":
+        src_path = Path(ns.target).expanduser().resolve()
+        if not src_path.is_file():
+            raise SystemExit(f"Archive file not found: {src_path}")
+        created = mgr.import_server_archive(
+            payload, local_file_path=src_path, filename=src_path.name, actor="linux-console", delete_local_file=False
+        )
+    else:
+        created = mgr.import_server_archive(payload, source_url=ns.target, actor="linux-console")
+
+    if not as_json:
+        print(f"Importing '{created['name']}' ({created['id']})...")
+    final_srv = _wait_for_install(db, mgr, created["id"], as_json)
+    if final_srv.get("install_state") == "error":
+        raise SystemExit(f"Import failed: {final_srv.get('install_error')}")
+    if as_json:
+        _print_out({"server": final_srv}, True)
+    else:
+        print(f"[READY] {final_srv['name']} ({final_srv['id']}) on :{final_srv['port']}")
+
+
+def _cmd_config(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    if len(args) < 2 or args[0] not in ("get", "set"):
+        raise SystemExit(f"Usage: {PROG} config <get|set> <server> [flags...]")
+    sub = args[0]
+    srv, _ = _resolve_server(db, args[1])
+    mgr = server_mgr.ServerManager(start_workers=False)
+
+    if sub == "get":
+        cur = mgr.get_server(srv["id"])
+        cur.pop("action_token", None)
+        if as_json:
+            _print_out({"server": cur}, True)
+            return
+        fields = [
+            ("id", cur["id"]),
+            ("name", cur["name"]),
+            ("software", f"{cur['software']} {cur['mc_version']}"),
+            ("port", cur["port"]),
+            ("memory_mb", cur["memory_mb"]),
+            ("java_major", cur["java_major"]),
+            ("launch_mode", cur["launch_mode"]),
+            ("launch_target", cur["launch_target"]),
+            ("jvm_args", cur.get("jvm_args") or "(default)"),
+            ("auto_start", bool(cur.get("auto_start"))),
+            ("auto_restart", bool(cur.get("auto_restart"))),
+            ("idle_stop_minutes", cur.get("idle_stop_minutes", 0)),
+            ("restart_interval_hours", cur.get("restart_interval_hours", 0)),
+            ("backup_enabled", bool(cur.get("backup_enabled"))),
+            ("backup_interval_hours", cur.get("backup_interval_hours", 24)),
+            ("backup_keep_count", cur.get("backup_keep_count", 3)),
+        ]
+        for k, v in fields:
+            print(f"{k:<24} {v}")
+        return
+
+    p = argparse.ArgumentParser(prog=f"{PROG} config set")
+    p.add_argument("--name", default=None)
+    p.add_argument("--port", type=int, default=None)
+    p.add_argument("--ram", type=int, default=None)
+    p.add_argument("--java", type=int, default=None)
+    p.add_argument("--launch-mode", default=None)
+    p.add_argument("--launch-target", default=None)
+    p.add_argument("--jvm-args", default=None)
+    p.add_argument("--jvm-preset", choices=list(JVM_PRESETS.keys()), default=None)
+    p.add_argument("--auto-start", default=None)
+    p.add_argument("--auto-restart", default=None)
+    p.add_argument("--idle-stop", type=int, default=None)
+    p.add_argument("--restart-hours", type=int, default=None)
+    p.add_argument("--backup-enabled", default=None)
+    p.add_argument("--backup-interval", type=int, default=None)
+    p.add_argument("--backup-keep", type=int, default=None)
+    ns = p.parse_args(args[2:])
+
+    payload: dict[str, Any] = {}
+    if ns.name is not None:
+        payload["name"] = ns.name
+    if ns.port is not None:
+        payload["port"] = ns.port
+    if ns.ram is not None:
+        payload["memory_mb"] = ns.ram
+    if ns.java is not None:
+        payload["java_major"] = ns.java
+    if ns.launch_mode is not None:
+        payload["launch_mode"] = ns.launch_mode
+    if ns.launch_target is not None:
+        payload["launch_target"] = ns.launch_target
+    if ns.jvm_preset is not None:
+        payload["jvm_args"] = JVM_PRESETS[ns.jvm_preset]
+    if ns.jvm_args is not None:
+        payload["jvm_args"] = ns.jvm_args
+    if ns.auto_start is not None:
+        payload["auto_start"] = _parse_bool(ns.auto_start)
+    if ns.auto_restart is not None:
+        payload["auto_restart"] = _parse_bool(ns.auto_restart)
+    if ns.idle_stop is not None:
+        payload["idle_stop_minutes"] = ns.idle_stop
+    if ns.restart_hours is not None:
+        payload["restart_interval_hours"] = ns.restart_hours
+    if ns.backup_enabled is not None:
+        payload["backup_enabled"] = _parse_bool(ns.backup_enabled)
+    if ns.backup_interval is not None:
+        payload["backup_interval_hours"] = ns.backup_interval
+    if ns.backup_keep is not None:
+        payload["backup_keep_count"] = ns.backup_keep
+
+    if not payload:
+        raise SystemExit("No configuration flags supplied.")
+
+    startup_keys = {"name", "port", "memory_mb", "java_major", "launch_mode", "launch_target", "jvm_args"}
+    if any(k in payload for k in startup_keys):
+        _ensure_stopped(db, srv, "modifying startup configuration")
+
+    updated = mgr.update_server_config(srv["id"], payload, actor="linux-console")
+    updated.pop("action_token", None)
+    if as_json:
+        _print_out({"server": updated}, True)
+    else:
+        print(f"Updated configuration for '{updated['name']}' ({updated['id']}).")
+
+
+def _cmd_exec(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    if len(args) < 2:
+        raise SystemExit(f"Usage: {PROG} exec <list|set|detect> <server> [target] [--mode M]")
+    sub = args[0]
+    srv, _ = _resolve_server(db, args[1])
+    mgr = server_mgr.ServerManager(start_workers=False)
+    sdir = mgr.server_dir(srv["id"])
+    beta = _is_beta(db, server_mgr)
+
+    if sub == "list":
+        items = _scan_executables(sdir, srv, beta)
+        if as_json:
+            _print_out({"server_id": srv["id"], "executables": items}, True)
+            return
+        if not items:
+            print("No launchable files detected.")
+            return
+        for it in items:
+            mark = "* [ACTIVE]" if it["active"] else " "
+            miss = "" if it["exists"] else " (missing)"
+            print(f"{mark:<11} [{it['mode']}] {it['target']}{miss}")
+        return
+
+    if sub == "detect":
+        _ensure_stopped(db, srv, "changing launch configuration")
+        res = mgr.detect_and_save_launch(srv["id"], actor="linux-console")
+        if as_json:
+            _print_out({"launch_mode": res["launch_mode"], "launch_target": res["launch_target"]}, True)
+        else:
+            print(f"Detected & saved for '{res['name']}': [{res['launch_mode']}] {res['launch_target']}")
+        return
+
+    if sub == "set":
+        p = argparse.ArgumentParser(prog=f"{PROG} exec set <server>")
+        p.add_argument("target")
+        p.add_argument("--mode", default="")
+        ns = p.parse_args(args[2:])
+        _ensure_stopped(db, srv, "switching startup executable")
+        mode = ns.mode.strip() or _infer_exec_mode(ns.target, beta)
+        updated = mgr.update_server_config(
+            srv["id"],
+            {"launch_mode": mode, "launch_target": ns.target.strip()},
+            actor="linux-console",
+        )
+        if as_json:
+            _print_out({"launch_mode": updated["launch_mode"], "launch_target": updated["launch_target"]}, True)
+        else:
+            print(f"Startup executable for '{updated['name']}' set to [{updated['launch_mode']}] {updated['launch_target']}")
+        return
+
+    raise SystemExit(f"Unknown exec subcommand '{sub}'. Use: list, set, detect")
+
+
+def _cmd_theme(db: Any, args: list[str], as_json: bool) -> None:
+    if not args:
+        cur = db.get_setting("default_theme", "dark")
+        if as_json:
+            _print_out({"default_theme": cur, "themes": list(THEMES)}, True)
+            return
+        print(f"Current theme: {cur}  (available: {', '.join(THEMES)})")
+        print(f"Switch with:   {PROG} theme <{'|'.join(THEMES)}>")
+        return
+    sub = args[0].lower()
+    if sub in THEMES:
+        args = ["set", sub]
+        sub = "set"
+    if sub == "list":
+        cur = db.get_setting("default_theme", "dark")
+        if as_json:
+            _print_out({"themes": list(THEMES), "current": cur}, True)
+            return
+        for th in THEMES:
+            print(f"{'*' if th == cur else ' '} {th}")
+        return
+    if sub == "get":
+        cur = db.get_setting("default_theme", "dark")
+        if as_json:
+            _print_out({"default_theme": cur}, True)
+        else:
+            print(cur)
+        return
+    if sub == "set":
+        if len(args) < 2:
+            raise SystemExit(f"Usage: {PROG} theme <{'|'.join(THEMES)}>")
+        th = args[1].strip().lower()
+        if th not in THEMES:
+            raise SystemExit(f"Unsupported theme '{th}'. Choose one of: {', '.join(THEMES)}")
+        ts = str(int(time.time() * 1000))
+        db.set_setting("default_theme", th)
+        db.set_setting("theme_updated_at", ts)
+        db.add_audit_log("linux-console", "settings", f"Changed panel theme to '{th}' via CLI")
+        if as_json:
+            _print_out({"default_theme": th, "theme_updated_at": ts}, True)
+        else:
+            print(f"Theme switched to '{th}' (open browser tabs sync automatically).")
+        return
+    raise SystemExit(f"Unknown theme subcommand '{sub}'. Use: list, get, set, or a theme name ({', '.join(THEMES)})")
+
+
+def _cmd_neko(db: Any, args: list[str], as_json: bool) -> None:
+    if not args:
+        cur = db.get_setting("cat_aesthetics", "off")
+        if as_json:
+            _print_out({"cat_aesthetics": cur, "modes": list(CAT_MODES)}, True)
+            return
+        print(f"Current cat_aesthetics: {cur}  (available: {', '.join(CAT_MODES)})")
+        print(f"Switch with:            {PROG} neko <{'|'.join(CAT_MODES)}>")
+        return
+    sub = args[0].lower()
+    if sub in CAT_MODES:
+        args = ["set", sub]
+        sub = "set"
+    if sub == "list":
+        cur = db.get_setting("cat_aesthetics", "off")
+        if as_json:
+            _print_out({"modes": list(CAT_MODES), "current": cur}, True)
+            return
+        for m in CAT_MODES:
+            print(f"{'*' if m == cur else ' '} {m}")
+        return
+    if sub == "get":
+        cur = db.get_setting("cat_aesthetics", "off")
+        if as_json:
+            _print_out({"cat_aesthetics": cur}, True)
+        else:
+            print(cur)
+        return
+    if sub == "set":
+        if len(args) < 2:
+            raise SystemExit(f"Usage: {PROG} neko <{'|'.join(CAT_MODES)}>")
+        _, val = _validate_and_set_setting(db, "cat_aesthetics", args[1])
+        ts = db.get_setting("cat_updated_at", "")
+        db.add_audit_log("linux-console", "settings", f"Updated cat_aesthetics to '{val}' via CLI")
+        if as_json:
+            _print_out({"cat_aesthetics": val, "cat_updated_at": ts}, True)
+        else:
+            print(f"Cat Aesthetics switched to '{val}' (open browser tabs sync automatically).")
+        return
+    raise SystemExit(f"Unknown neko subcommand '{sub}'. Use: list, get, set, or a mode ({', '.join(CAT_MODES)})")
+
+
+def _validate_and_set_setting(db: Any, key: str, value: str, raw: bool = False) -> tuple[str, str]:
+    k = key.strip()
+    v = value.strip()
+    if not raw:
+        if k == "default_theme":
+            v = v.lower()
+            if v not in THEMES:
+                raise SystemExit(f"Unsupported theme '{v}'. Allowed: {', '.join(THEMES)}")
+            db.set_setting("default_theme", v)
+            db.set_setting("theme_updated_at", str(int(time.time() * 1000)))
+            return k, v
+        if k == "cat_aesthetics":
+            v = v.lower()
+            if v in ("0", "false", "none"):
+                v = "off"
+            elif v in ("1", "true", "on"):
+                v = "cozy"
+            if v not in CAT_MODES:
+                raise SystemExit(f"Unsupported cat_aesthetics '{v}'. Allowed: {', '.join(CAT_MODES)}")
+            db.set_setting("cat_aesthetics", v)
+            db.set_setting("cat_updated_at", str(int(time.time() * 1000)))
+            return k, v
+        if k == "default_browse_view":
+            v = v.lower()
+            if v not in BROWSE_VIEWS:
+                raise SystemExit(f"Unsupported browse view '{v}'. Allowed: {', '.join(BROWSE_VIEWS)}")
+        elif k == "panel_port":
+            port = int(v)
+            if port < 1024 or port > 65535:
+                raise SystemExit("Panel port must be 1024..65535.")
+            for srv in db.list_servers():
+                if int(srv["port"]) == port:
+                    raise SystemExit(f"Port {port} collides with server '{srv['name']}'.")
+            v = str(port)
+        elif k == "log_retention_days":
+            days = int(v)
+            if days < 1 or days > 3650:
+                raise SystemExit("log_retention_days must be 1..3650.")
+            v = str(days)
+        elif k == "default_backup_interval_hours":
+            hrs = int(v)
+            if hrs < 1 or hrs > 168:
+                raise SystemExit("default_backup_interval_hours must be 1..168.")
+            v = str(hrs)
+        elif k == "default_backup_keep_count":
+            cnt = int(v)
+            if cnt < 1 or cnt > 20:
+                raise SystemExit("default_backup_keep_count must be 1..20.")
+            v = str(cnt)
+        elif k == "ai_provider":
+            v = v.lower()
+            if v not in AI_PROVIDERS:
+                raise SystemExit(f"ai_provider must be one of: {', '.join(AI_PROVIDERS)}")
+        elif k == "panel_name":
+            if not v or len(v) > 48:
+                raise SystemExit("panel_name must be 1..48 characters.")
+        elif k == "panel_version":
+            if not v or len(v) > 24:
+                raise SystemExit("panel_version must be 1..24 characters.")
+        elif k in ("tunnel_auto_restore", "tunnel_playit_autostart", "cloud_auto_sync", "cloud_backup_auto_sync"):
+            v = "1" if _parse_bool(v) else "0"
+        elif k in ("ai_base_url", "cloud_s3_endpoint", "cloud_webdav_url"):
+            if v and not (v.startswith("http://") or v.startswith("https://")):
+                raise SystemExit(f"{k} must start with http:// or https:// (or be empty).")
+    db.set_setting(k, v)
+    return k, v
+
+
+def _cmd_setting(db: Any, args: list[str], as_json: bool) -> None:
+    show_secrets = "--show-secrets" in args
+    raw_flag = "--raw" in args
+    pos = [a for a in args if a not in ("--show-secrets", "--raw")]
+    sub = pos[0].lower() if pos else "list"
+
+    if sub == "list":
+        with db.get_conn() as conn:
+            rows = conn.execute("SELECT key, value FROM settings ORDER BY key ASC").fetchall()
+        out = {}
+        secret_keys = {"session_secret", "metrics_token", "curseforge_api_key", "ai_api_key", "cloud_s3_secret_key", "cloud_webdav_pass", "tunnel_playit_secret"}
+        for r in rows:
+            k, val = r["key"], r["value"]
+            if (k in secret_keys or "secret" in k or "password" in k or "token" in k or "key" in k) and not show_secrets:
+                val = f"{'*' * min(8, len(val))}{val[-4:]}" if val else ""
+            out[k] = val
+        if as_json:
+            _print_out({"settings": out}, True)
+            return
+        for k, val in out.items():
+            print(f"{k:<34} {val}")
+        return
+
+    if sub == "get":
+        if len(pos) < 2:
+            raise SystemExit(f"Usage: {PROG} setting get <key>")
+        val = db.get_setting(pos[1], "")
+        if as_json:
+            _print_out({pos[1]: val}, True)
+        else:
+            print(val)
+        return
+
+    if sub == "set":
+        if len(pos) < 3:
+            raise SystemExit(f"Usage: {PROG} setting set <key> <value> [--raw]")
+        k, v = _validate_and_set_setting(db, pos[1], " ".join(pos[2:]), raw=raw_flag)
+        db.add_audit_log("linux-console", "settings", f"Updated setting '{k}' via CLI")
+        if as_json:
+            _print_out({"key": k, "value": v}, True)
+        else:
+            print(f"Set {k} = {v}")
+        return
+
+    raise SystemExit(f"Unknown setting subcommand '{sub}'. Use: list, get, set")
+
+
+def _cmd_panel(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    sub = args[0].lower() if args else "info"
+    beta = _is_beta(db, server_mgr)
+    unit = "crafty-neko-beta.service" if beta else "crafty-neko.service"
+
+    if sub == "info":
+        info = {
+            "panel_name": db.get_setting("panel_name", "Crafty Neko"),
+            "panel_version": db.get_setting("panel_version", "1.09"),
+            "channel": "beta" if beta else "stable",
+            "port": _panel_port(db),
+            "default_theme": db.get_setting("default_theme", "dark"),
+            "cat_aesthetics": db.get_setting("cat_aesthetics", "off"),
+            "systemd_unit": unit,
+            "app_dir": str(APP_DIR),
+        }
+        if as_json:
+            _print_out(info, True)
+            return
+        for k, v in info.items():
+            print(f"{k:<16} {v}")
+        return
+
+    if sub == "set-name":
+        if len(args) < 2:
+            raise SystemExit(f"Usage: {PROG} panel set-name \"<name>\"")
+        _, val = _validate_and_set_setting(db, "panel_name", " ".join(args[1:]))
+        db.add_audit_log("linux-console", "settings", f"Updated panel name to '{val}' via CLI")
+        print(f"Panel name updated to: {val}")
+        return
+
+    if sub == "set-version":
+        if len(args) < 2:
+            raise SystemExit(f"Usage: {PROG} panel set-version <version>")
+        _, val = _validate_and_set_setting(db, "panel_version", args[1])
+        db.add_audit_log("linux-console", "settings", f"Updated panel version to '{val}' via CLI")
+        print(f"Panel version updated to: {val}")
+        return
+
+    if sub == "set-port":
+        if len(args) < 2:
+            raise SystemExit(f"Usage: {PROG} panel set-port <port>")
+        _, val = _validate_and_set_setting(db, "panel_port", args[1])
+        db.add_audit_log("linux-console", "settings", f"Updated panel port to {val} via CLI")
+        print(f"Configured panel port set to {val}. Restart '{unit}' to bind new port cleanly.")
+        return
+
+    raise SystemExit(f"Unknown panel subcommand '{sub}'. Use: info, set-name, set-version, set-port")
+
+
+def _cmd_about(db: Any, args: list[str], as_json: bool) -> None:
+    sub = args[0].lower() if args else "get"
+    if sub == "get":
+        data = {
+            "panel_name": db.get_setting("panel_name", "Crafty Neko"),
+            "panel_version": db.get_setting("panel_version", "1.09"),
+            "owner_name": db.get_setting("about_owner_name", ""),
+            "email": db.get_setting("about_email", ""),
+            "contact": db.get_setting("about_contact", ""),
+            "bio": db.get_setting("about_bio", ""),
+        }
+        if as_json:
+            _print_out(data, True)
+            return
+        for k, v in data.items():
+            print(f"{k:<15} {v or '(empty)'}")
+        return
+    if sub == "set":
+        p = argparse.ArgumentParser(prog=f"{PROG} about set")
+        p.add_argument("--owner", default=None)
+        p.add_argument("--email", default=None)
+        p.add_argument("--contact", default=None)
+        p.add_argument("--bio", default=None)
+        ns = p.parse_args(args[1:])
+        changed = []
+        for flag, key in (("owner", "about_owner_name"), ("email", "about_email"), ("contact", "about_contact"), ("bio", "about_bio")):
+            val = getattr(ns, flag)
+            if val is not None:
+                db.set_setting(key, val.strip())
+                changed.append(key)
+        if not changed:
+            raise SystemExit(f"Usage: {PROG} about set [--owner N] [--email E] [--contact C] [--bio B]")
+        db.add_audit_log("linux-console", "settings", "Updated About & Contact metadata via CLI")
+        print(f"Updated {', '.join(changed)}.")
+        return
+    raise SystemExit(f"Unknown about subcommand '{sub}'. Use: get, set")
+
+
+def _cmd_shortcuts(db: Any, args: list[str], as_json: bool) -> None:
+    sub = args[0].lower() if args else "list"
+    try:
+        items = json.loads(db.get_setting("console_shortcuts", "[]"))
+        if not isinstance(items, list):
+            items = []
+    except Exception:
+        items = []
+
+    if sub == "list":
+        if as_json:
+            _print_out({"shortcuts": items}, True)
+            return
+        for it in items:
+            print(f"{it.get('label', ''):<18} -> {it.get('cmd', '')}")
+        return
+    if sub == "add":
+        if len(args) < 3:
+            raise SystemExit(f"Usage: {PROG} shortcuts add <label> <command...>")
+        lbl = args[1].strip()[:30]
+        cmd = " ".join(args[2:]).strip()[:120]
+        items = [it for it in items if it.get("label") != lbl] + [{"label": lbl, "cmd": cmd}]
+        db.set_setting("console_shortcuts", json.dumps(items[:20]))
+        print(f"Saved shortcut '{lbl}' -> '{cmd}'")
+        return
+    if sub == "remove":
+        if len(args) < 2:
+            raise SystemExit(f"Usage: {PROG} shortcuts remove <label>")
+        lbl = args[1].strip()
+        items = [it for it in items if it.get("label") != lbl]
+        db.set_setting("console_shortcuts", json.dumps(items))
+        print(f"Removed shortcut '{lbl}'")
+        return
+    raise SystemExit(f"Unknown shortcuts subcommand '{sub}'.")
+
+
+def _cmd_props(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    if len(args) < 2:
+        raise SystemExit(f"Usage: {PROG} props <list|get|set|motd> <server> [...]")
+    sub = args[0].lower()
+    srv, _ = _resolve_server(db, args[1])
+    mgr = server_mgr.ServerManager(start_workers=False)
+    data = mgr.read_properties(srv["id"])
+    props = data.get("properties") or {}
+
+    if sub == "list":
+        if as_json:
+            _print_out({"properties": props}, True)
+            return
+        for k in sorted(props.keys()):
+            print(f"{k}={props[k]}")
+        return
+    if sub == "get":
+        if len(args) < 3:
+            raise SystemExit(f"Usage: {PROG} props get <server> <key>")
+        val = props.get(args[2], "")
+        if as_json:
+            _print_out({args[2]: val}, True)
+        else:
+            print(val)
+        return
+    if sub == "motd":
+        if len(args) < 3:
+            raise SystemExit(f"Usage: {PROG} props motd <server> \"<motd>\"")
+        res = mgr.write_properties(srv["id"], {"properties": {"motd": " ".join(args[2:])}}, actor="linux-console")
+        if as_json:
+            _print_out(res, True)
+        else:
+            print(f"MOTD updated on '{srv['name']}'.")
+        return
+    if sub == "set":
+        updates: dict[str, str] = {}
+        for pair in args[2:]:
+            if "=" not in pair:
+                raise SystemExit(f"Expected key=value, got '{pair}'")
+            k, v = pair.split("=", 1)
+            updates[k.strip()] = v
+        if not updates:
+            raise SystemExit(f"Usage: {PROG} props set <server> key=value [k2=v2 ...]")
+        res = mgr.write_properties(srv["id"], {"properties": updates}, actor="linux-console")
+        if as_json:
+            _print_out(res, True)
+        else:
+            print(f"Updated {len(updates)} propert{'y' if len(updates)==1 else 'ies'} on '{srv['name']}'.")
+        return
+    raise SystemExit(f"Unknown props subcommand '{sub}'.")
+
+
+def _cmd_players(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    if not args:
+        raise SystemExit(f"Usage: {PROG} players <list|online|op|deop|kick|ban|pardon|whitelist_add|whitelist_remove> [server] [player] [reason]")
+    sub = args[0].lower()
+    srv, base_url = _resolve_server(db, args[1] if len(args) >= 2 else "")
+    mgr = server_mgr.ServerManager(start_workers=False)
+    if sub == "online":
+        st = _live_daemon_state(base_url, srv)
+        players = (st or {}).get("online_players") or []
+        if as_json:
+            _print_out({"server_id": srv["id"], "online_players": players, "state": (st or {}).get("state", "unknown")}, True)
+        else:
+            print(f"{srv['name']} online ({len(players)}): {', '.join(players) or 'none'}")
+        return
+    if sub == "list":
+        res = mgr.read_players(srv["id"])
+        if as_json:
+            _print_out(res, True)
+            return
+        for key in ("ops", "whitelist", "banned", "banned_ips"):
+            entries = res.get(key) or []
+            print(f"{key}: {', '.join(e.get('name') or e.get('ip') or str(e) for e in entries) or 'none'}")
+        return
+    if len(args) < 3:
+        raise SystemExit(f"Usage: {PROG} players {sub} <server> <player> [reason]")
+    player = args[2]
+    reason = " ".join(args[3:]).strip()
+    out = _call_daemon_api(
+        db,
+        "POST",
+        f"/api/servers/{urllib.parse.quote(srv['id'])}/players/action",
+        body={"action": sub, "player": player, "reason": reason},
+    )
+    if as_json:
+        _print_out(out, True)
+    else:
+        print(f"Executed: {out.get('command', sub)}")
+
+
+def _cmd_world(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    if not args:
+        raise SystemExit(f"Usage: {PROG} world <list|switch|upload|download|reset> <server> [...]")
+    yes = "--yes" in args
+    pos = [a for a in args if a != "--yes"]
+    sub = pos[0].lower()
+    srv, _ = _resolve_server(db, pos[1] if len(pos) >= 2 else "")
+    mgr = server_mgr.ServerManager(start_workers=False)
+
+    if sub == "list":
+        res = mgr.list_worlds(srv["id"])
+        if as_json:
+            _print_out(res, True)
+            return
+        active = res.get("active_world", "world")
+        for w in res.get("worlds") or []:
+            mark = "* [ACTIVE]" if w["name"] == active else " "
+            dim = w.get("dimension") or ", ".join(w.get("dimensions") or [])
+            print(f"{mark:<11} {w['name']:<26} {w['size_mb']} MB  ({dim})")
+        return
+
+    if sub == "download":
+        if len(pos) < 3:
+            raise SystemExit(f"Usage: {PROG} world download <server> <world_name> [output.zip]")
+        tmp_zip, dl_name = mgr.zip_world(srv["id"], pos[2])
+        try:
+            out_path = Path(pos[3]).expanduser().resolve() if len(pos) >= 4 else Path.cwd() / dl_name
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tmp_zip, out_path)
+            if as_json:
+                _print_out({"world": pos[2], "path": str(out_path), "size": out_path.stat().st_size}, True)
+            else:
+                print(f"Exported world '{pos[2]}' -> {out_path}")
+        finally:
+            tmp_zip.unlink(missing_ok=True)
+        return
+
+    if sub == "switch":
+        if len(pos) < 3:
+            raise SystemExit(f"Usage: {PROG} world switch <server> <world_name>")
+        _ensure_stopped(db, srv, "switching worlds")
+        res = mgr.switch_world(srv["id"], pos[2], actor="linux-console")
+        if as_json:
+            _print_out(res, True)
+        else:
+            print(f"Active world on '{srv['name']}' switched to '{res.get('active_world')}'.")
+        return
+
+    if sub == "upload":
+        p = argparse.ArgumentParser(prog=f"{PROG} world upload <server>")
+        p.add_argument("zip_path")
+        p.add_argument("--name", default="")
+        ns = p.parse_args(pos[2:])
+        zpath = Path(ns.zip_path).expanduser().resolve()
+        if not zpath.is_file():
+            raise SystemExit(f"ZIP file not found: {zpath}")
+        _ensure_stopped(db, srv, "importing a world")
+        res = mgr.upload_world(srv["id"], ns.name.strip() or zpath.stem, zpath, actor="linux-console")
+        if as_json:
+            _print_out(res, True)
+        else:
+            print(f"Imported world '{res.get('world')}' ({res.get('extracted', res.get('files', '?'))} files).")
+        return
+
+    if sub == "reset":
+        if len(pos) < 3:
+            raise SystemExit(f"Usage: {PROG} world reset <server> <all|overworld|nether|end> --yes")
+        dim = pos[2].lower()
+        _ensure_stopped(db, srv, f"resetting dimension '{dim}'")
+        _require_confirm(yes, f"PERMANENTLY delete '{dim}' dimension data on '{srv['name']}'?")
+        res = mgr.reset_world(srv["id"], dimension=dim, actor="linux-console")
+        if as_json:
+            _print_out(res, True)
+        else:
+            print(f"Reset '{dim}' on '{srv['name']}': {', '.join(res.get('removed') or []) or 'clean'}")
+        return
+
+    raise SystemExit(f"Unknown world subcommand '{sub}'.")
+
+
+def _cmd_addon(db: Any, mc_api: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    if not args:
+        raise SystemExit(f"Usage: {PROG} addon <list|search|install|toggle|remove|updates> ...")
+    yes = "--yes" in args
+    pos = [a for a in args if a != "--yes"]
+    sub = pos[0].lower()
+    mgr = server_mgr.ServerManager(start_workers=False)
+
+    if sub == "search":
+        p = argparse.ArgumentParser(prog=f"{PROG} addon search")
+        p.add_argument("query", nargs="+")
+        p.add_argument("--source", choices=("modrinth", "curseforge"), default="modrinth")
+        p.add_argument("--type", default="mod")
+        p.add_argument("--mc", default="")
+        p.add_argument("--loader", default="")
+        p.add_argument("--limit", type=int, default=15)
+        ns = p.parse_args(pos[1:])
+        q = " ".join(ns.query)
+        if ns.source == "curseforge":
+            key = db.get_setting("curseforge_api_key", "").strip()
+            if not key:
+                raise SystemExit("CurseForge API key not configured (`setting set curseforge_api_key ...`).")
+            cf_cls_map = {"mod": 6, "plugin": 5, "resourcepack": 12, "shader": 6552, "datapack": 6945, "modpack": 4471}
+            cf_cls = cf_cls_map.get(ns.type.lower(), 6)
+            res = mc_api.search_curseforge_catalog(key, query=q, class_id=cf_cls, mc_version=ns.mc, loader=ns.loader, limit=ns.limit)
+        else:
+            loaders = [ns.loader] if ns.loader else []
+            res = mc_api.search_modrinth_catalog(query=q, project_type=ns.type, mc_version=ns.mc, loaders=loaders, limit=ns.limit)
+        if as_json:
+            _print_out(res, True)
+            return
+        hits = res.get("hits") or res.get("results") or []
+        for h in hits:
+            pid = h.get("project_id") or h.get("id")
+            title = h.get("title") or h.get("name")
+            dl = h.get("downloads") or h.get("downloadCount") or 0
+            print(f"{str(pid):<16} {str(title)[:34]:<35} dl={dl}")
+        return
+
+    if len(pos) < 2:
+        raise SystemExit(f"Usage: {PROG} addon {sub} <server> ...")
+    srv, _ = _resolve_server(db, pos[1])
+
+    if sub == "list":
+        res = mgr.list_addons(srv["id"])
+        if as_json:
+            _print_out(res, True)
+            return
+        if not res.get("supported"):
+            print(f"Server software '{srv['software']}' does not manage mods/plugins.")
+            return
+        for it in res.get("items") or []:
+            st = "enabled " if it["enabled"] else "disabled"
+            print(f"[{st}] {it['filename']:<46} {it['size_kb']} KB")
+        return
+
+    if sub == "install":
+        p = argparse.ArgumentParser(prog=f"{PROG} addon install <server>")
+        p.add_argument("project_id")
+        p.add_argument("--source", choices=("modrinth", "curseforge"), default="modrinth")
+        p.add_argument("--type", default="mod")
+        p.add_argument("--version", default="")
+        p.add_argument("--file-id", type=int, default=0)
+        p.add_argument("--no-deps", action="store_true")
+        ns = p.parse_args(pos[2:])
+        if ns.source == "curseforge":
+            cf_cls_map = {"mod": 6, "plugin": 5, "resourcepack": 12, "shader": 6552, "datapack": 6945, "modpack": 4471}
+            cf_cls = cf_cls_map.get(ns.type.lower(), 6)
+            res = mgr.install_curseforge_addon(srv["id"], int(ns.project_id), file_id=ns.file_id or None, class_id=cf_cls, actor="linux-console")
+        else:
+            res = mgr.install_modrinth_addon(
+                srv["id"], ns.project_id, version_id=ns.version, project_type=ns.type, install_deps=(not ns.no_deps), actor="linux-console"
+            )
+        if as_json:
+            _print_out(res, True)
+        else:
+            deps = f" (+{len(res.get('installed_deps') or [])} deps)" if res.get("installed_deps") else ""
+            print(f"Installed {res['filename']}{deps} to '{srv['name']}'.")
+        return
+
+    if sub == "toggle":
+        if len(pos) < 3:
+            raise SystemExit(f"Usage: {PROG} addon toggle <server> <filename>")
+        res = mgr.toggle_addon(srv["id"], pos[2], actor="linux-console")
+        if as_json:
+            _print_out(res, True)
+        else:
+            print(f"{'Enabled' if res['enabled'] else 'Disabled'} {res['filename']}")
+        return
+
+    if sub == "remove":
+        if len(pos) < 3:
+            raise SystemExit(f"Usage: {PROG} addon remove <server> <filename> --yes")
+        _require_confirm(yes, f"Delete addon '{pos[2]}' from '{srv['name']}'?")
+        mgr.delete_addon(srv["id"], pos[2], actor="linux-console")
+        print(f"Deleted '{pos[2]}'.")
+        return
+
+    if sub == "updates":
+        res = mgr.check_modrinth_addon_updates(srv["id"])
+        if as_json:
+            _print_out(res, True)
+            return
+        upds = res.get("updates") or []
+        print(f"Checked {res.get('checked', 0)} .jar(s); {len(upds)} update(s) available.")
+        for u in upds:
+            print(f"  {u['old_filename']} -> {u['new_filename']} (v{u['new_version']}, pid={u['project_id']}, vid={u['version_id']})")
+        return
+
+    if sub in ("add", "upload"):
+        p = argparse.ArgumentParser(prog=f"{PROG} addon {sub} <server>")
+        p.add_argument("source", help="Local file path or HTTPS URL")
+        p.add_argument("--target", default="~mods", help="Palworld destination (~mods or LogicMods)")
+        ns = p.parse_args(pos[2:])
+        if ns.source.startswith(("http://", "https://")):
+            res = mgr.install_palworld_mod_url(srv["id"], ns.source, target_subdir=ns.target, actor="linux-console")
+        else:
+            src_p = Path(ns.source).expanduser().resolve()
+            if not src_p.is_file():
+                raise SystemExit(f"File not found: {src_p}")
+            tmp_copy = server_mgr.TMP_DIR / f"cli-addon-{src_p.name}"
+            server_mgr.TMP_DIR.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(src_p), str(tmp_copy))
+            try:
+                res = mgr.save_uploaded_addon(srv["id"], src_p.name, tmp_copy, actor="linux-console", target_subdir=ns.target)
+            except Exception:
+                tmp_copy.unlink(missing_ok=True)
+                raise
+        _print_out(res, True) if as_json else print(f"Installed {res['filename']} ({res.get('size_kb', 0)} KB) to '{srv['name']}'.")
+        return
+
+    raise SystemExit(f"Unknown addon subcommand '{sub}'.")
+
+
+def _cmd_files(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    if len(args) < 2:
+        raise SystemExit(f"Usage: {PROG} files <list|read|write|mkdir|rename|delete|zip|unzip> <server> ...")
+    yes = "--yes" in args
+    pos = [a for a in args if a != "--yes"]
+    sub = pos[0].lower()
+    srv, _ = _resolve_server(db, pos[1])
+    mgr = server_mgr.ServerManager(start_workers=False)
+
+    if sub == "list":
+        rel = pos[2] if len(pos) > 2 else ""
+        res = mgr.list_files(srv["id"], rel)
+        if as_json:
+            _print_out(res, True)
+            return
+        for e in res.get("entries") or []:
+            kind = "<DIR>" if e["is_dir"] else f"{e['size']}B"
+            print(f"{kind:<12} {e['path']}")
+        return
+
+    if sub == "read":
+        if len(pos) < 3:
+            raise SystemExit(f"Usage: {PROG} files read <server> <rel_path>")
+        res = mgr.read_text_file(srv["id"], pos[2])
+        if as_json:
+            _print_out(res, True)
+        else:
+            sys.stdout.write(res.get("content", ""))
+        return
+
+    if sub == "write":
+        if len(pos) < 4:
+            raise SystemExit(f"Usage: {PROG} files write <server> <rel_path> <local_file|->")
+        rel, src = pos[2], pos[3]
+        content = sys.stdin.read() if src == "-" else Path(src).expanduser().read_text(encoding="utf-8")
+        mgr.write_text_file(srv["id"], rel, content)
+        db.add_audit_log("linux-console", "files", f"Wrote '{rel}' on '{srv['name']}'")
+        print(f"Wrote {rel} ({len(content)} chars).")
+        return
+
+    if sub == "mkdir":
+        if len(pos) < 3:
+            raise SystemExit(f"Usage: {PROG} files mkdir <server> <rel_path>")
+        target = Path(pos[2])
+        parent = target.parent.as_posix() if str(target.parent) != "." else ""
+        mgr.create_dir(srv["id"], parent, target.name)
+        print(f"Created directory {pos[2]}")
+        return
+
+    if sub == "rename":
+        if len(pos) < 4:
+            raise SystemExit(f"Usage: {PROG} files rename <server> <old_rel> <new_name>")
+        mgr.rename_path(srv["id"], pos[2], pos[3])
+        print(f"Renamed {pos[2]} -> {pos[3]}")
+        return
+
+    if sub == "delete":
+        if len(pos) < 3:
+            raise SystemExit(f"Usage: {PROG} files delete <server> <rel_path> --yes")
+        _require_confirm(yes, f"Delete '{pos[2]}' inside '{srv['name']}'?")
+        mgr.delete_path(srv["id"], pos[2])
+        db.add_audit_log("linux-console", "files", f"Deleted '{pos[2]}' on '{srv['name']}'")
+        print(f"Deleted {pos[2]}")
+        return
+
+    if sub == "zip":
+        if len(pos) < 3:
+            raise SystemExit(f"Usage: {PROG} files zip <server> <rel_path>")
+        res = mgr.zip_path(srv["id"], pos[2])
+        print(f"Created {res['name']} ({res['files']} files)")
+        return
+
+    if sub == "unzip":
+        if len(pos) < 3:
+            raise SystemExit(f"Usage: {PROG} files unzip <server> <zip_rel_path>")
+        cnt = mgr.unzip_file(srv["id"], pos[2])
+        print(f"Extracted {cnt} file(s).")
+        return
+
+    raise SystemExit(f"Unknown files subcommand '{sub}'.")
+
+
+def _cmd_backup(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    yes = "--yes" in args
+    pos = [a for a in args if a != "--yes"]
+    if not pos:
+        raise SystemExit(f"Usage: {PROG} backup <list|create|restore|delete> <server> [filename] (or `{PROG} backup <server>`)")
+
+    mgr = server_mgr.ServerManager(start_workers=False)
+    if pos[0].lower() not in ("list", "create", "restore", "delete"):
+        # Legacy shorthand: `mc backup <server>`
+        srv, base_url = _resolve_server(db, " ".join(pos))
+        st = _live_daemon_state(base_url, srv)
+        if st is not None:
+            res = _call_hook(base_url, srv["id"], "backup", srv.get("action_token") or "")
+        else:
+            res = {"backup": mgr.create_backup(srv["id"], actor="linux-console")}
+        if as_json:
+            _print_out(res, True)
+        else:
+            b = res.get("backup") or {}
+            print(f"[BACKUP] {srv['name']} -> {b.get('filename', '?')} ({b.get('size_mb', '?')} MB)")
+        return
+
+    sub = pos[0].lower()
+    if len(pos) < 2:
+        raise SystemExit(f"Usage: {PROG} backup {sub} <server> ...")
+    srv, base_url = _resolve_server(db, pos[1])
+
+    if sub == "list":
+        items = mgr.list_backups(srv["id"])
+        if as_json:
+            _print_out({"backups": items}, True)
+            return
+        for b in items:
+            print(f"{b['filename']:<44} {b['size_mb']} MB")
+        return
+
+    if sub == "create":
+        st = _live_daemon_state(base_url, srv)
+        if st is not None:
+            res = _call_hook(base_url, srv["id"], "backup", srv.get("action_token") or "")
+            b = res.get("backup") or {}
+        else:
+            b = mgr.create_backup(srv["id"], actor="linux-console")
+        if as_json:
+            _print_out({"backup": b}, True)
+        else:
+            print(f"Created backup {b.get('filename')} ({b.get('size_mb')} MB)")
+        return
+
+    if len(pos) < 3:
+        raise SystemExit(f"Usage: {PROG} backup {sub} <server> <filename> --yes")
+    fn = pos[2]
+    if sub == "restore":
+        _ensure_stopped(db, srv, "restoring a backup")
+        _require_confirm(yes, f"Restore backup '{fn}' onto '{srv['name']}'?")
+        res = mgr.restore_backup(srv["id"], fn, actor="linux-console")
+        if as_json:
+            _print_out({"restored": fn, "result": res}, True)
+        else:
+            print(f"Restored '{fn}' onto '{srv['name']}'.")
+        return
+
+    if sub == "delete":
+        _require_confirm(yes, f"Delete backup '{fn}' from '{srv['name']}'?")
+        mgr.delete_backup(srv["id"], fn, actor="linux-console")
+        print(f"Deleted backup '{fn}'.")
+        return
+
+
+def _cmd_schedule(db: Any, args: list[str], as_json: bool) -> None:
+    sub = args[0].lower() if args else "list"
+    if sub == "list":
+        sid = ""
+        if len(args) > 1:
+            srv, _ = _resolve_server(db, args[1])
+            sid = srv["id"]
+        rows = db.list_schedules(sid or None)
+        if as_json:
+            _print_out({"schedules": rows}, True)
+            return
+        for s in rows:
+            when = f"daily@{s['run_time']}" if s["schedule_type"] == "daily" else f"every {s['interval_minutes']}m"
+            st = "ON" if s["enabled"] else "OFF"
+            print(f"#{s['id']:<4} [{st:<3}] {s['server_id']:<20} {s['action']:<8} {when:<12} {s['name']}  ({s['payload']})")
+        return
+
+    if sub == "add":
+        if len(args) < 2:
+            raise SystemExit(f"Usage: {PROG} schedule add <server> --name N --action A [--payload P] [--type interval|daily] [--interval MIN] [--time HH:MM]")
+        srv, _ = _resolve_server(db, args[1])
+        p = argparse.ArgumentParser(prog=f"{PROG} schedule add <server>")
+        p.add_argument("--name", required=True)
+        p.add_argument("--action", choices=db.ALLOWED_SCHEDULE_ACTIONS, required=True)
+        p.add_argument("--payload", default="")
+        p.add_argument("--type", dest="stype", choices=("interval", "daily"), default="interval")
+        p.add_argument("--interval", type=int, default=60)
+        p.add_argument("--time", dest="rtime", default="04:00")
+        p.add_argument("--disabled", action="store_true")
+        ns = p.parse_args(args[2:])
+        created = db.create_schedule(
+            srv["id"], name=ns.name, action=ns.action, payload=ns.payload,
+            schedule_type=ns.stype, interval_minutes=ns.interval, run_time=ns.rtime, enabled=not ns.disabled,
+        )
+        db.add_audit_log("linux-console", "scheduler", f"Created schedule '{created['name']}' via CLI")
+        if as_json:
+            _print_out({"schedule": created}, True)
+        else:
+            print(f"Created schedule #{created['id']} '{created['name']}'.")
+        return
+
+    if sub in ("enable", "disable", "delete") and len(args) >= 2:
+        sid = int(args[1])
+        if sub == "delete":
+            db.delete_schedule(sid)
+            print(f"Deleted schedule #{sid}.")
+        else:
+            updated = db.update_schedule(sid, {"enabled": sub == "enable"})
+            print(f"Schedule #{sid} {'enabled' if updated['enabled'] else 'disabled'}.")
+        return
+
+    raise SystemExit(f"Usage: {PROG} schedule <list|add|enable|disable|delete> ...")
+
+
+def _cmd_webhook(db: Any, args: list[str], as_json: bool) -> None:
+    sub = args[0].lower() if args else "list"
+    if sub == "list":
+        rows = db.list_webhooks()
+        if as_json:
+            _print_out({"webhooks": rows}, True)
+            return
+        for h in rows:
+            st = "ON" if h["enabled"] else "OFF"
+            print(f"#{h['id']:<4} [{st:<3}] {h['webhook_type']:<8} {h['name']:<22} events={','.join(h['events'])}")
+        return
+
+    if sub == "add":
+        p = argparse.ArgumentParser(prog=f"{PROG} webhook add")
+        p.add_argument("--name", required=True)
+        p.add_argument("--url", required=True)
+        p.add_argument("--type", dest="wtype", choices=db.ALLOWED_WEBHOOK_TYPES, default="discord")
+        p.add_argument("--events", default="start,stop,crash,backup")
+        p.add_argument("--server", default="")
+        p.add_argument("--disabled", action="store_true")
+        ns = p.parse_args(args[1:])
+        evs = [e.strip() for e in ns.events.split(",") if e.strip()]
+        created = db.create_webhook(
+            name=ns.name, url=ns.url, webhook_type=ns.wtype, events=evs, server_id=ns.server, enabled=not ns.disabled
+        )
+        db.add_audit_log("linux-console", "webhook", f"Created alert webhook '{created['name']}' via CLI")
+        if as_json:
+            _print_out({"webhook": created}, True)
+        else:
+            print(f"Created webhook #{created['id']} '{created['name']}'.")
+        return
+
+    if sub in ("enable", "disable", "delete", "test") and len(args) >= 2:
+        wid = int(args[1])
+        if sub == "delete":
+            db.delete_webhook(wid)
+            print(f"Deleted webhook #{wid}.")
+        elif sub == "test":
+            import webhooks  # noqa: E402
+            hook = db.get_webhook(wid)
+            if not hook:
+                raise SystemExit("Webhook not found.")
+            code = webhooks.send_webhook_sync(
+                hook["url"], hook.get("webhook_type", "discord"), "test",
+                f"{db.get_setting('panel_name', 'Crafty Neko')} Test",
+                hook.get("server_id") or "global",
+                f"Test alert from {db.get_setting('panel_name', 'Crafty Neko')} CLI.",
+            )
+            print(f"Delivered test webhook #{wid} (HTTP {code}).")
+        else:
+            updated = db.update_webhook(wid, {"enabled": sub == "enable"})
+            print(f"Webhook #{wid} {'enabled' if updated['enabled'] else 'disabled'}.")
+        return
+
+    raise SystemExit(f"Usage: {PROG} webhook <list|add|enable|disable|test|delete> ...")
+
+
+def _cmd_tunnel(db: Any, args: list[str], as_json: bool) -> None:
+    sub = args[0].lower() if args else "status"
+    if sub == "status":
+        import tunnel_mgr  # noqa: E402
+        info = dict(tunnel_mgr.get_network_info())
+        info["tunnel_auto_restore"] = db.get_setting("tunnel_auto_restore", "1") == "1"
+        if as_json:
+            _print_out(info, True)
+            return
+        print(f"Public Address:   {info.get('public_address') or '(auto / unset)'}")
+        print(f"LAN IP:           {info.get('lan_ip')}")
+        print(f"Public IP:        {info.get('public_ip') or 'unknown'}")
+        print(f"Auto-Restore:     {info['tunnel_auto_restore']}")
+        zt = info.get("zerotier") or {}
+        zt_ips = [f"{ip.get('iface', '')}:{ip.get('ip', '')}".strip(":") if isinstance(ip, dict) else str(ip) for ip in (zt.get("ips") or [])]
+        print(f"ZeroTier:         installed={zt.get('installed')} active={zt.get('active')} ips={','.join(zt_ips)}")
+        return
+
+    if sub == "address":
+        if len(args) < 2:
+            print(db.get_setting("public_address", ""))
+            return
+        import tunnel_mgr  # noqa: E402
+        tm = tunnel_mgr.TunnelManager(start_workers=False)
+        tm.set_public_address(args[1])
+        print(f"Public address updated to: {db.get_setting('public_address', '') or '(cleared)'}")
+        return
+
+    if sub == "autostart" and len(args) >= 2:
+        val = "1" if _parse_bool(args[1]) else "0"
+        db.set_setting("tunnel_auto_restore", val)
+        print(f"tunnel_auto_restore = {val == '1'}")
+        return
+
+    if sub in ("start", "stop") and len(args) >= 2:
+        kind = args[1].lower()
+        if kind == "playit":
+            res = _call_daemon_api(db, "POST", f"/api/tunnel/{sub}", body={})
+        elif kind == "bore":
+            if len(args) > 2:
+                body: dict[str, Any] = {"port": int(args[2])}
+            elif sub == "stop":
+                body = {}
+            else:
+                body = {"port": 25565}
+            res = _call_daemon_api(db, "POST", f"/api/tunnel/bore/{sub}", body=body)
+        else:
+            raise SystemExit("Tunnel provider must be 'playit' or 'bore'.")
+        if as_json:
+            _print_out(res, True)
+        else:
+            print(f"{sub.title()}ed {kind} tunnel.")
+        return
+
+    raise SystemExit(f"Usage: {PROG} tunnel <status|address|autostart|start|stop> ...")
+
+
+def _cmd_java(runtime_mgr: Any, args: list[str], as_json: bool) -> None:
+    sub = args[0].lower() if args else "list"
+    if sub == "list":
+        javas = runtime_mgr.list_installed_javas()
+        if as_json:
+            _print_out({"javas": javas}, True)
+            return
+        for j in javas:
+            st = f"installed ({j['size_mb']} MB, {j['version_str']})" if j["installed"] else "not installed"
+            compat = JAVA_MC_COMPAT.get(j["major"], "")
+            print(f"Java {j['major']:<3} [{compat:<26}]  {st}")
+        return
+    if sub == "install" and len(args) >= 2:
+        major = int(args[1])
+        path = runtime_mgr.ensure_java(major)
+        print(f"Installed Java {major} at {path}")
+        return
+    if sub == "remove" and len(args) >= 2:
+        major = int(args[1])
+        db_mod, _, _, _ = _import_backend()
+        base_url = _base_url(db_mod)
+        for srv in db_mod.list_servers():
+            if int(srv.get("java_major") or 0) == major:
+                st = _live_daemon_state(base_url, srv)
+                if st and st.get("state") in ("online", "starting", "stopping"):
+                    raise SystemExit(f"Cannot remove Java {major}: in use by running server '{srv['name']}'.")
+        runtime_mgr.remove_java(major)
+        print(f"Removed portable Java {major}.")
+        return
+    raise SystemExit(f"Usage: {PROG} java <list|install|remove> [8|17|21|25]")
+
+
+def _cmd_users(db: Any, args: list[str], as_json: bool) -> None:
+    yes = "--yes" in args
+    pos = [a for a in args if a != "--yes"]
+    sub = pos[0].lower() if pos else "list"
+
+    if sub == "list":
+        users = db.list_users()
+        if as_json:
+            _print_out({"users": users}, True)
+            return
+        if not users:
+            print("No user accounts created yet.")
+            return
+        print(f"{'USERNAME':<22} {'ROLE':<8} {'2FA':<6} {'CREATED'}")
+        print("-" * 68)
+        for u in users:
+            totp = "on" if u.get("totp_enabled") else "off"
+            print(f"{u['username']:<22} {u['role']:<8} {totp:<6} {u.get('created_at', '')}")
+        return
+
+    if sub == "add":
+        p = argparse.ArgumentParser(prog=f"{PROG} user add")
+        p.add_argument("username")
+        p.add_argument("--role", choices=("admin", "user"), default="user")
+        p.add_argument("--password", default="")
+        ns = p.parse_args(pos[1:])
+        pw = ns.password
+        if not pw:
+            if not sys.stdin.isatty():
+                raise SystemExit("Pass --password in non-interactive shells.")
+            pw = getpass.getpass(f"Password for '{ns.username}' (min 6 chars): ")
+        u = db.create_user(ns.username, pw, role=ns.role)
+        db.add_audit_log("linux-console", "auth", f"Created user '{u['username']}' ({u['role']}) via CLI")
+        print(f"Created user '{u['username']}' (role={u['role']}).")
+        return
+
+    if sub == "role" and len(pos) >= 3:
+        db.update_user_role(pos[1], pos[2])
+        db.add_audit_log("linux-console", "auth", f"Set role of '{pos[1]}' to '{pos[2]}' via CLI")
+        print(f"Updated '{pos[1]}' role to '{pos[2]}'.")
+        return
+
+    if sub == "delete" and len(pos) >= 2:
+        _require_confirm(yes, f"Delete user '{pos[1]}'?")
+        db.delete_user(pos[1])
+        db.add_audit_log("linux-console", "auth", f"Deleted user '{pos[1]}' via CLI")
+        print(f"Deleted user '{pos[1]}'.")
+        return
+
+    if sub == "assign-role" and len(pos) >= 2:
+        rids = [int(x) for x in (pos[2].split(",") if len(pos) > 2 and pos[2].strip() else []) if x.strip()]
+        db.set_user_roles(pos[1], rids)
+        print(f"Assigned roles {rids} to '{pos[1]}'.")
+        return
+
+    if sub == "perms" and len(pos) >= 3:
+        uname = pos[1]
+        srv, _ = _resolve_server(db, pos[2])
+        p = argparse.ArgumentParser(prog=f"{PROG} user perms <user> <server>")
+        p.add_argument("--start", type=int, default=None)
+        p.add_argument("--console", type=int, default=None)
+        p.add_argument("--mods", type=int, default=None)
+        p.add_argument("--files", type=int, default=None)
+        p.add_argument("--backups", type=int, default=None)
+        p.add_argument("--clear", action="store_true")
+        ns = p.parse_args(pos[3:])
+        user_obj = db.get_user(uname)
+        if not user_obj:
+            raise SystemExit(f"User '{uname}' not found.")
+        users_list = db.list_users()
+        u_full = next((x for x in users_list if x["username"].lower() == uname.lower()), {})
+        perms = dict(u_full.get("permissions") or {})
+        if ns.clear:
+            perms.pop(srv["id"], None)
+        else:
+            cur_p = dict(perms.get(srv["id"]) or {})
+            for flag, key in (("start", "can_start_stop"), ("console", "can_console"), ("mods", "can_mods"), ("files", "can_files"), ("backups", "can_backups")):
+                val = getattr(ns, flag)
+                if val is not None:
+                    cur_p[key] = bool(val)
+            perms[srv["id"]] = cur_p
+        db.set_user_server_permissions(user_obj["username"], perms)
+        print(f"Updated permissions for '{user_obj['username']}' on '{srv['name']}'.")
+        return
+
+    raise SystemExit(f"Usage: {PROG} user <list|add|role|perms|assign-role|delete> ...")
+
+
+def _cmd_role(db: Any, args: list[str], as_json: bool) -> None:
+    sub = args[0].lower() if args else "list"
+    if sub == "list":
+        roles = db.list_roles()
+        if as_json:
+            _print_out({"roles": roles}, True)
+            return
+        for r in roles:
+            print(f"#{r['id']:<4} {r['name']:<22} {r['description']}")
+        return
+    if sub == "create" and len(args) >= 2:
+        p = argparse.ArgumentParser(prog=f"{PROG} role create")
+        p.add_argument("name")
+        p.add_argument("--desc", default="")
+        ns = p.parse_args(args[1:])
+        r = db.create_role(ns.name, ns.desc)
+        print(f"Created role #{r['id']} '{r['name']}'.")
+        return
+    if sub == "delete" and len(args) >= 2:
+        db.delete_role(int(args[1]))
+        print(f"Deleted role #{args[1]}.")
+        return
+    if sub == "perms" and len(args) >= 3:
+        rid = int(args[1])
+        srv, _ = _resolve_server(db, args[2])
+        p = argparse.ArgumentParser(prog=f"{PROG} role perms <role_id> <server>")
+        p.add_argument("--start", type=int, default=None)
+        p.add_argument("--console", type=int, default=None)
+        p.add_argument("--mods", type=int, default=None)
+        p.add_argument("--files", type=int, default=None)
+        p.add_argument("--backups", type=int, default=None)
+        p.add_argument("--clear", action="store_true")
+        ns = p.parse_args(args[3:])
+        roles = db.list_roles()
+        role_obj = next((r for r in roles if int(r["id"]) == rid), None)
+        if not role_obj:
+            raise SystemExit(f"Role #{rid} not found.")
+        perms = dict(role_obj.get("permissions") or {})
+        if ns.clear:
+            perms.pop(srv["id"], None)
+        else:
+            cur = dict(perms.get(srv["id"]) or {})
+            if ns.start is not None:
+                cur["can_start_stop"] = bool(ns.start)
+            if ns.console is not None:
+                cur["can_console"] = bool(ns.console)
+            if ns.files is not None:
+                cur["can_files"] = bool(ns.files)
+            if ns.mods is not None:
+                cur["can_mods"] = bool(ns.mods)
+            if ns.backups is not None:
+                cur["can_backups"] = bool(ns.backups)
+            perms[srv["id"]] = cur
+        db.set_role_permissions(rid, perms)
+        print(f"Updated permissions on role #{rid} for '{srv['name']}'.")
+        return
+    raise SystemExit(f"Usage: {PROG} role <list|create|perms|delete> ...")
+
+
+def _cmd_reset_password(db: Any, raw_args: list[str]) -> None:
+    if any(a in ("-h", "--help") for a in raw_args):
+        print(f"Usage: {PROG} reset-password [username] [--disable-2fa]")
+        return
+    if not sys.stdin.isatty():
+        raise SystemExit("Error: reset-password must be run interactively in the Linux console.")
+    disable_2fa = "--disable-2fa" in raw_args
+    pos = [a for a in raw_args if a != "--disable-2fa"]
+    users = db.list_users()
+    if not users:
+        raise SystemExit("No Crafty Neko accounts exist yet. Open the web UI or run `user add`.")
+    if pos:
+        target = " ".join(pos).strip()
+    elif len(users) == 1:
+        target = users[0]["username"]
+        print(f"Selected sole user: {target}")
+    else:
+        print("Available accounts: " + ", ".join(u["username"] for u in users))
+        target = input("Username to reset: ").strip()
+    user = db.get_user(target)
+    if not user:
+        raise SystemExit(f"User '{target}' not found.")
+    canon = user["username"]
+    pw1 = getpass.getpass(f"New password for '{canon}' (min 6 chars): ")
+    if len(pw1) < 6:
+        raise SystemExit("Error: Password must be at least 6 characters.")
+    pw2 = getpass.getpass("Confirm new password: ")
+    if pw1 != pw2:
+        raise SystemExit("Error: Passwords do not match.")
+    db.update_user_password(canon, pw1)
+    if disable_2fa:
+        db.set_user_totp(canon, "", False)
+    db.add_audit_log("linux-console", "auth", f"Reset password for '{canon}' via Linux console CLI" + (" (2FA disabled)" if disable_2fa else ""))
+    print(f"Password updated{' and 2FA disabled' if disable_2fa else ''} for '{canon}'.")
+
+
+def _cmd_logs(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    sub = args[0].lower() if args else "audit"
+    mgr = server_mgr.ServerManager(start_workers=False)
+    if sub == "audit":
+        p = argparse.ArgumentParser(prog=f"{PROG} logs audit")
+        p.add_argument("--limit", type=int, default=40)
+        p.add_argument("--cat", default="")
+        p.add_argument("--search", default="")
+        ns = p.parse_args(args[1:])
+        rows = db.list_audit_logs(limit=ns.limit, category=ns.cat, search=ns.search)
+        if as_json:
+            _print_out({"logs": rows}, True)
+            return
+        for r in rows:
+            print(f"{r['ts']}  [{r['category']:<9}] {r['actor']:<16} {r['message']}")
+        return
+
+    if sub == "prune" and len(args) >= 2:
+        if args[1].lower() == "all":
+            removed = db.prune_audit_logs(clear_all=True)
+        else:
+            removed = db.prune_audit_logs(days=int(args[1]))
+        print(f"Pruned {removed} audit log row(s).")
+        return
+
+    if sub == "crash" and len(args) >= 2:
+        srv, _ = _resolve_server(db, args[1])
+        p = argparse.ArgumentParser(prog=f"{PROG} logs crash <server>")
+        p.add_argument("--read", default="")
+        ns = p.parse_args(args[2:])
+        if ns.read:
+            res = mgr.read_text_file(srv["id"], f"crash-reports/{os.path.basename(ns.read)}")
+            sys.stdout.write(res.get("content", ""))
+            return
+        reps = mgr.list_crash_reports(srv["id"])
+        if as_json:
+            _print_out({"reports": reps}, True)
+            return
+        for r in reps:
+            kb = r.get("size_kb") if r.get("size_kb") is not None else round(int(r.get("size") or 0) / 1024, 1)
+            print(f"{r['name']}  ({kb} KB)")
+        return
+
+    if sub == "share" and len(args) >= 2:
+        srv, _ = _resolve_server(db, args[1])
+        p = argparse.ArgumentParser(prog=f"{PROG} logs share <server>")
+        p.add_argument("--crash", default="")
+        ns = p.parse_args(args[2:])
+        res = mgr.share_log_mclogs(srv["id"], ns.crash)
+        print(res.get("url") or res)
+        return
+
+    if sub in ("archived", "search") and len(args) >= 2:
+        if not hasattr(mgr, "list_archived_logs"):
+            raise SystemExit("Archived log search is available on Beta channel (crafty-neko-beta).")
+        srv, _ = _resolve_server(db, args[1])
+        if sub == "archived":
+            files = mgr.list_archived_logs(srv["id"])
+            if as_json:
+                _print_out({"files": files}, True)
+                return
+            for f in files:
+                fname = f.get("filename") or f.get("name") or "?"
+                print(f"{fname}  ({f.get('size_kb', '?')} KB)")
+            return
+        if len(args) < 3:
+            raise SystemExit(f"Usage: {PROG} logs search <server> <query>")
+        res = mgr.search_archived_logs(srv["id"], query=" ".join(args[2:]))
+        if as_json:
+            _print_out(res, True)
+            return
+        for m in res.get("matches") or []:
+            fname = m.get("filename") or m.get("file") or "?"
+            lno = m.get("line_no") or m.get("line") or "?"
+            print(f"[{fname}:{lno}] {m['text']}")
+        return
+
+    raise SystemExit(f"Usage: {PROG} logs <audit|prune|crash|share|archived|search> ...")
+
+
+# ---- Parity Commands: Stats, Doctor, Service, AI, QuickConfig, Icon, Docs, Shell & Completion ----
+
+ALL_COMMANDS = sorted([
+    "help", "manual", "man", "version", "login", "logout", "whoami",
+    "list", "ls", "status", "info", "versions",
+    "create", "new", "create-server", "new-server",
+    "delete", "rm", "delete-server", "clone", "reinstall",
+    "import-modrinth", "import-curseforge", "import-url", "import-file", "import-folder", "palworld",
+    "start", "stop", "restart", "kill", "bulk", "hook",
+    "config", "exec", "quickconfig", "qc", "icon",
+    "props", "players", "world", "worlds", "addon", "addons", "modpack",
+    "files", "file", "backup", "backups", "cloud",
+    "schedule", "schedules", "webhook", "webhooks", "tunnel",
+    "java", "storage", "metrics",
+    "users", "user", "role", "roles", "2fa", "reset-password", "passwd",
+    "logs", "log", "cmd", "console", "attach",
+    "ai", "stats", "dashboard", "top", "doctor", "health", "check", "service",
+    "theme", "neko", "setting", "settings", "set", "get", "view", "port", "name",
+    "curseforge", "shortcuts", "panel", "about",
+    "docs", "search", "completion", "shell", "interactive", "menu", "tui",
+])
+
+
+def _service_unit(db: Any, server_mgr: Any) -> str:
+    return "crafty-neko-beta.service" if _is_beta(db, server_mgr) else "crafty-neko.service"
+
+
+def _cmd_stats(db: Any, runtime_mgr: Any, server_mgr: Any, as_json: bool) -> None:
+    import tunnel_mgr  # noqa: E402
+
+    sys_stats = runtime_mgr.get_system_stats()
+    port = _panel_port(db)
+    base_url = _base_url(db)
+    servers = db.list_servers()
+    online_srvs = 0
+    total_players = 0
+    for s in servers:
+        st = _live_daemon_state(base_url, s)
+        if st and st.get("state") in ("online", "starting"):
+            online_srvs += 1
+            total_players += int(st.get("online_count") or 0)
+    reachable = True
+    try:
+        _, _, _ = _http_json(base_url, "GET", "/api/auth/status", timeout=3)
+    except Exception:
+        reachable = False
+    net = tunnel_mgr.get_network_info()
+    unit = _service_unit(db, server_mgr)
+    out = {
+        "panel_name": db.get_setting("panel_name", "Crafty Neko"),
+        "version": db.get_setting("panel_version", "1.09"),
+        "channel": "beta" if _is_beta(db, server_mgr) else "stable",
+        "port": port,
+        "reachable": reachable,
+        "systemd_unit": unit,
+        "theme": db.get_setting("default_theme", "dark"),
+        "cat_aesthetics": db.get_setting("cat_aesthetics", "off"),
+        "servers_total": len(servers),
+        "servers_running": online_srvs,
+        "players_online": total_players,
+        "system": sys_stats,
+        "lan_ip": net.get("lan_ip"),
+        "public_address": net.get("public_address"),
+        "public_ip": net.get("public_ip"),
+    }
+    if as_json:
+        _print_out(out, True)
+        return
+    clr = _use_color(False)
+    print(_c("1;36", f"{out['panel_name']} v{out['version']} ({out['channel']}) — Host & Panel Stats", clr))
+    daemon_lbl = _c("32;1", "running", clr) if reachable else _c("31;1", "stopped/unreachable", clr)
+    print(f"Panel Daemon:     {daemon_lbl} ({base_url}, unit={unit})")
+    print(f"Servers / Players:{online_srvs}/{len(servers)} active | {total_players} players online")
+    mem = sys_stats.get("memory") or {}
+    disk = sys_stats.get("disk") or {}
+    mem_used = float(mem.get("used_mb", 0) or 0)
+    mem_total = float(mem.get("total_mb", 0) or 0)
+    mem_pct = round((mem_used / mem_total) * 100.0, 1) if mem_total > 0 else 0.0
+    print(f"Host CPU / RAM:   {sys_stats.get('cpu_percent', 0)}% | {int(mem_used)}/{int(mem_total)} MB ({mem_pct}%)")
+    print(f"Host Disk:        {disk.get('used_gb', 0)}/{disk.get('total_gb', 0)} GB ({disk.get('free_gb', 0)} GB free)")
+    print(f"LAN / Public:     {out['lan_ip']}:{port}  |  {out['public_address'] or out['public_ip'] or 'unset'}")
+    print(f"Theme / Browse:   {out['theme']} / {db.get_setting('default_browse_view', 'grid')} | neko={out['cat_aesthetics']}")
+
+
+def _cmd_doctor(db: Any, runtime_mgr: Any, server_mgr: Any, as_json: bool) -> None:
+    import sqlite3  # noqa: E402
+
+    checks: list[dict[str, str]] = []
+    def add(name: str, ok: bool, detail: str) -> None:
+        checks.append({"check": name, "status": "ok" if ok else "warn", "detail": detail})
+
+    add("python", sys.version_info >= (3, 10), f"{sys.version.split()[0]}")
+    try:
+        with db.get_conn() as conn:
+            res = conn.execute("PRAGMA quick_check").fetchone()
+        ok = bool(res and str(res[0]).lower() == "ok")
+        add("sqlite_db", ok, f"{db.DB_PATH} ({res[0] if res else 'unknown'})")
+    except sqlite3.Error as exc:
+        add("sqlite_db", False, str(exc))
+
+    base_url = _base_url(db)
+    try:
+        _, st, _ = _http_json(base_url, "GET", "/api/auth/status", timeout=3)
+        add("daemon_http", True, f"{base_url} v{st.get('version', '?')}")
+    except Exception as exc:
+        add("daemon_http", False, f"{base_url} unreachable ({exc})")
+
+    unit = _service_unit(db, server_mgr)
+    unit_state = "unknown"
+    if shutil.which("systemctl"):
+        has_user = (Path.home() / ".config" / "systemd" / "user" / unit).is_file()
+        sys_cmd = (["systemctl", "--user"] if has_user else ["systemctl"]) + ["is-active", unit]
+        proc = subprocess.run(sys_cmd, capture_output=True, text=True)
+        unit_state = (proc.stdout or proc.stderr).strip() or "inactive"
+    add("systemd_unit", unit_state == "active", f"{unit}: {unit_state}")
+
+    disk = runtime_mgr.get_disk_info()
+    add("disk_space", float(disk.get("free_gb", 0)) >= 2.0, f"{disk.get('free_gb', 0)} GB free")
+    javas = [str(j["major"]) for j in runtime_mgr.list_installed_javas() if j.get("installed")]
+    add("portable_java", bool(javas), f"installed={','.join(javas) or 'none'}")
+    bore_ok = (APP_DIR / "bin" / "bore").is_file()
+    playit_ok = (APP_DIR / "bin" / "playitd").is_file()
+    add("tunnels", bore_ok or playit_ok, f"bore={bore_ok} playitd={playit_ok}")
+
+    port = _panel_port(db)
+    srvs = db.list_servers()
+    seen_ports: dict[int, str] = {port: "panel"}
+    dups = []
+    for s in srvs:
+        sp = int(s["port"])
+        if sp in seen_ports:
+            dups.append(f"{sp}({s['name']}<->{seen_ports[sp]})")
+        seen_ports[sp] = s["name"]
+    add("port_conflicts", not dups, "none" if not dups else ", ".join(dups))
+
+    if as_json:
+        _print_out({"checks": checks}, True)
+        return
+    clr = _use_color(False)
+    for c in checks:
+        tag = _c("32;1", "PASS", clr) if c["status"] == "ok" else _c("33;1", "WARN", clr)
+        print(f"[{tag}] {c['check']:<16} {c['detail']}")
+
+
+def _cmd_service(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    if not shutil.which("systemctl"):
+        raise SystemExit("systemctl not found on this host.")
+    sub = args[0].lower() if args else "status"
+    unit = _service_unit(db, server_mgr)
+    has_user = (Path.home() / ".config" / "systemd" / "user" / unit).is_file()
+    base = ["systemctl", "--user"] if has_user else ["systemctl"]
+    if sub == "logs":
+        p = argparse.ArgumentParser(prog=f"{PROG} service logs")
+        p.add_argument("--lines", "-n", type=int, default=60)
+        ns = p.parse_args(args[1:])
+        cmd = ["journalctl", "--user" if has_user else "", "-u", unit, "-n", str(max(1, ns.lines)), "--no-pager"]
+        cmd = [x for x in cmd if x]
+        subprocess.run(cmd, check=False)
+        return
+    if sub in ("status", "start", "stop", "restart"):
+        cmd = base + [sub, unit]
+        if sub == "status":
+            cmd.append("--no-pager")
+        res = subprocess.run(cmd, check=False)
+        if res.returncode != 0 and sub != "status":
+            raise SystemExit(res.returncode)
+        return
+    raise SystemExit(f"Usage: {PROG} service <status|start|stop|restart|logs [--lines N]>")
+
+
+def _cmd_ai(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    import ai_mgr  # noqa: E402
+
+    sub = args[0].lower() if args else "status"
+    if sub == "status":
+        key = db.get_setting("ai_api_key", "")
+        info = {
+            "ai_provider": db.get_setting("ai_provider", "builtin"),
+            "ai_model": db.get_setting("ai_model", ""),
+            "ai_base_url": db.get_setting("ai_base_url", ""),
+            "ai_configured": bool(key),
+            "ai_masked": f"{'*' * max(0, len(key) - 4)}{key[-4:]}" if key else "",
+        }
+        if as_json:
+            _print_out(info, True)
+            return
+        for k, v in info.items():
+            print(f"{k:<16} {v or '(unset)'}")
+        return
+
+    if sub == "set":
+        if len(args) < 2:
+            raise SystemExit(f"Usage: {PROG} ai set <{'|'.join(AI_PROVIDERS)}> [--model M] [--key K | --clear-key] [--url U]")
+        prov = args[1].lower()
+        if prov not in AI_PROVIDERS:
+            raise SystemExit(f"ai_provider must be one of: {', '.join(AI_PROVIDERS)}")
+        p = argparse.ArgumentParser(prog=f"{PROG} ai set {prov}")
+        p.add_argument("--model", default=None)
+        p.add_argument("--key", default=None)
+        p.add_argument("--clear-key", action="store_true")
+        p.add_argument("--url", default=None)
+        ns = p.parse_args(args[2:])
+        db.set_setting("ai_provider", prov)
+        if ns.model is not None:
+            db.set_setting("ai_model", ns.model.strip())
+        if ns.clear_key:
+            db.set_setting("ai_api_key", "")
+        elif ns.key is not None:
+            db.set_setting("ai_api_key", ns.key.strip())
+        if ns.url is not None:
+            _, val = _validate_and_set_setting(db, "ai_base_url", ns.url)
+        db.add_audit_log("linux-console", "settings", f"Updated AI provider '{prov}' via CLI")
+        print(f"AI configured: provider={prov}, model={db.get_setting('ai_model', '') or '(default)'}")
+        return
+
+    if sub in ("diagnose", "ask"):
+        mgr = server_mgr.ServerManager(start_workers=False)
+        if sub == "diagnose":
+            p = argparse.ArgumentParser(prog=f"{PROG} ai diagnose [server]")
+            p.add_argument("target", nargs="?", default="")
+            p.add_argument("--crash", default="")
+            ns = p.parse_args(args[1:])
+            srv, base_url = _resolve_server(db, ns.target)
+        else:
+            if len(args) < 3:
+                raise SystemExit(f"Usage: {PROG} ai ask <server> <question...>")
+            srv, base_url = _resolve_server(db, args[1])
+        sdir = mgr.server_dir(srv["id"])
+        latest = sdir / "logs" / "latest.log"
+        lines = latest.read_text(encoding="utf-8", errors="replace").splitlines()[-320:] if latest.is_file() else []
+        srv_ctx = mgr.get_server(srv["id"])
+        live_st = _live_daemon_state(base_url, srv)
+        if live_st:
+            srv_ctx.update(live_st)
+        elif not srv_ctx.get("state"):
+            srv_ctx["state"] = "offline"
+        if sub == "diagnose":
+            res = ai_mgr.diagnose_server(srv_ctx, lines, server_dir=sdir, crash_report_name=ns.crash)
+        else:
+            question = " ".join(args[2:])
+            sess = _load_saved_session(_panel_port(db))
+            if sess and sess.get("cookie_header"):
+                try:
+                    res = _call_daemon_api(
+                        db, "POST", f"/api/servers/{urllib.parse.quote(srv['id'])}/ai/chat",
+                        body={"prompt": question, "history": []}, timeout=60,
+                    )
+                except SystemExit:
+                    res = ai_mgr.ask_ai(srv_ctx, lines, question, server_dir=sdir)
+            else:
+                res = ai_mgr.ask_ai(srv_ctx, lines, question, server_dir=sdir)
+        if as_json:
+            _print_out(res, True)
+            return
+        print(res.get("reply") or "")
+        cmds = res.get("suggested_commands") or []
+        if cmds:
+            print("\nSuggested commands:")
+            for c in cmds:
+                print(f"  > {c}")
+        return
+
+    raise SystemExit(f"Usage: {PROG} ai <status|set|diagnose|ask> ...")
+
+
+def _cmd_quickconfig(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
+    if len(args) < 2:
+        raise SystemExit(f"Usage: {PROG} quickconfig <server> <list|read|write> [rel_path] [local_file|-]")
+    srv, _ = _resolve_server(db, args[0])
+    sub = args[1].lower()
+    mgr = server_mgr.ServerManager(start_workers=False)
+    if sub == "list":
+        items = mgr.list_quick_configs(srv["id"])
+        if as_json:
+            _print_out({"configs": items}, True)
+            return
+        for it in items:
+            print(f"{it['label']:<28} ({it['path']})")
+        return
+    if sub == "read" and len(args) >= 3:
+        res = mgr.read_text_file(srv["id"], args[2])
+        if as_json:
+            _print_out(res, True)
+        else:
+            print(res.get("content", ""), end="" if str(res.get("content", "")).endswith("\n") else "\n")
+        return
+    if sub == "write" and len(args) >= 4:
+        src = args[3]
+        content = sys.stdin.read() if src == "-" else Path(src).expanduser().read_text(encoding="utf-8")
+        mgr.write_text_file(srv["id"], args[2], content)
+        print(f"Saved {args[2]} on '{srv['name']}'.")
+        return
+    raise SystemExit(f"Usage: {PROG} quickconfig <server> <list|read|write> ...")
+
+
+def _cmd_icon(db: Any, server_mgr: Any, args: list[str]) -> None:
+    if len(args) < 2:
+        raise SystemExit(f"Usage: {PROG} icon <server> <set <png_path>|clear>")
+    srv, _ = _resolve_server(db, args[0])
+    sub = args[1].lower()
+    mgr = server_mgr.ServerManager(start_workers=False)
+    if sub == "set" and len(args) >= 3:
+        src = Path(args[2]).expanduser().resolve()
+        if not src.is_file():
+            raise SystemExit(f"PNG file not found: {src}")
+        fd, tmp_name = tempfile.mkstemp(prefix="cn-icon-", suffix=".png")
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            shutil.copyfile(src, tmp_path)
+            res = mgr.save_server_icon(srv["id"], tmp_path, actor="linux-console")
+            msg = f"Updated server-icon.png ({res.get('width')}x{res.get('height')})."
+            if res.get("warning"):
+                msg += f" {res['warning']}"
+            print(msg)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return
+    if sub == "clear":
+        icon = mgr.server_dir(srv["id"]) / "server-icon.png"
+        if icon.is_symlink() or icon.is_file():
+            icon.unlink()
+            db.add_audit_log("linux-console", "server", f"Cleared server-icon.png for '{srv['name']}'")
+            print(f"Cleared server-icon.png for '{srv['name']}'.")
+        else:
+            print("No server-icon.png set.")
+        return
+    raise SystemExit(f"Usage: {PROG} icon <server> <set <png_path>|clear>")
+
+
+def _cmd_storage(db: Any, runtime_mgr: Any, as_json: bool) -> None:
+    names = {s["id"]: s["name"] for s in db.list_servers()}
+    info = runtime_mgr.get_storage_breakdown(server_names=names)
+    if as_json:
+        _print_out(info, True)
+        return
+    disk = info.get("disk") or {}
+    print(f"Host Disk:     {disk.get('used_gb', 0)}/{disk.get('total_gb', 0)} GB ({disk.get('free_gb', 0)} GB free)")
+    print(f"Servers Total: {info.get('servers_mb', 0)} MB")
+    print(f"Backups Total: {info.get('backups_mb', 0)} MB")
+    print(f"Java Runtimes: {info.get('java_mb', 0)} MB")
+    for s in info.get("servers") or []:
+        print(f"  - {s['name']:<24} {s['size_mb']} MB")
+
+
+def _cmd_metrics(db: Any, args: list[str], as_json: bool) -> None:
+    show = "--show" in args
+    rotate = "--rotate" in args
+    tok = db.get_setting("metrics_token", "").strip()
+    if rotate:
+        tok = secrets.token_urlsafe(24)
+        db.set_setting("metrics_token", tok)
+        db.add_audit_log("linux-console", "settings", "Rotated Prometheus metrics token via CLI")
+    base_url = _base_url(db)
+    shown_tok = tok if (show or rotate or not tok) else (f"{'*' * max(0, len(tok) - 4)}{tok[-4:]}")
+    url = f"{base_url}/api/metrics?token={shown_tok}" if tok else f"{base_url}/api/metrics"
+    if as_json:
+        _print_out({"url": url, "has_token": bool(tok), "rotated": rotate}, True)
+    else:
+        print(f"Prometheus Endpoint: {url}")
+        if tok and not (show or rotate):
+            print(f"Pass --show to print the unmasked token or --rotate to regenerate.")
+
+
+def _cmd_2fa(db: Any, args: list[str], as_json: bool) -> None:
+    yes = "--yes" in args
+    pos = [a for a in args if a != "--yes"]
+    sub = pos[0].lower() if pos else "status"
+    if sub == "status":
+        users = db.list_users()
+        if len(pos) >= 2:
+            users = [u for u in users if u["username"] == pos[1]]
+            if not users:
+                raise SystemExit(f"User '{pos[1]}' not found.")
+        if as_json:
+            _print_out({"users": [{"username": u["username"], "totp_enabled": bool(u.get("totp_enabled"))} for u in users]}, True)
+            return
+        for u in users:
+            st = "ENABLED" if u.get("totp_enabled") else "disabled"
+            print(f"{u['username']:<20} 2FA={st}")
+        return
+    if sub == "disable" and len(pos) >= 2:
+        uname = pos[1]
+        _require_confirm(yes, f"Disable 2FA for user '{uname}'?")
+        db.set_user_totp(uname, "", False)
+        db.add_audit_log("linux-console", "auth", f"Disabled 2FA for '{uname}' via CLI")
+        print(f"2FA disabled for '{uname}'.")
+        return
+    raise SystemExit(f"Usage: {PROG} 2fa <status [user] | disable <user> --yes>")
+
+
+def _cmd_docs(db: Any, server_mgr: Any, args: list[str]) -> None:
+    if not args:
+        _print_overview_help(db, server_mgr)
+        return
+    if args[0].lower() == "search" and len(args) >= 2:
+        _cmd_search(args[1:])
+        return
+    topic = args[0].lower()
+    if topic in TOPICS_HELP:
+        print(TOPICS_HELP[topic].format(prog=PROG))
+        return
+    _cmd_search(args)
+
+
+def _cmd_search(args: list[str]) -> None:
+    q = " ".join(args).strip().lower()
+    if not q:
+        raise SystemExit(f"Usage: {PROG} search <keyword>")
+    matches: list[str] = []
+    for topic, body in TOPICS_HELP.items():
+        for ln in body.format(prog=PROG).splitlines():
+            if q in ln.lower():
+                matches.append(f"[{topic}] {ln.strip()}")
+    man = APP_DIR / "COMMANDS.md"
+    if man.is_file():
+        for ln in man.read_text(encoding="utf-8", errors="replace").splitlines():
+            if ln.startswith("|") and q in ln.lower():
+                matches.append(ln.strip())
+    if not matches:
+        print(f"No commands matched '{q}'. Run `{PROG} manual` to read the full manual.")
+        return
+    for m in matches[:40]:
+        print(m)
+
+
+def _cmd_console(db: Any, server_mgr: Any, rest: list[str]) -> None:
+    p = argparse.ArgumentParser(prog=f"{PROG} console [server]")
+    p.add_argument("target", nargs="?", default="")
+    p.add_argument("--lines", "-n", type=int, default=100)
+    p.add_argument("--follow", "-f", action="store_true")
+    ns = p.parse_args(rest)
+    srv, _ = _resolve_server(db, ns.target)
+    sess = _load_saved_session(_panel_port(db))
+    if not ns.follow and sess and sess.get("cookie_header"):
+        try:
+            res = _call_daemon_api(db, "GET", f"/api/servers/{urllib.parse.quote(srv['id'])}/console")
+            for ln in (res.get("lines") or [])[-max(1, ns.lines):]:
+                print(ln)
+            return
+        except SystemExit:
+            pass
+    latest = server_mgr.ServerManager(start_workers=False).server_dir(srv["id"]) / "logs" / "latest.log"
+    if not ns.follow:
+        if latest.is_file():
+            for ln in latest.read_text(encoding="utf-8", errors="replace").splitlines()[-max(1, ns.lines):]:
+                print(ln)
+        else:
+            print(f"No logs/latest.log yet for '{srv['name']}'. (Tip: `{PROG} login` to view live memory console)")
+        return
+    if sess and sess.get("cookie_header"):
+        base_url = _base_url(db)
+        req = urllib.request.Request(
+            f"{base_url}/api/servers/{urllib.parse.quote(srv['id'])}/console/stream",
+            headers={"Cookie": str(sess["cookie_header"]), "User-Agent": "CraftyNeko-CLI/1.09"},
+        )
+        try:
+            with _opener_for(base_url).open(req, timeout=None) as resp:
+                for raw_line in resp:
+                    s = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if s.startswith("data: "):
+                        try:
+                            obj = json.loads(s[6:])
+                            if "line" in obj:
+                                print(obj["line"], flush=True)
+                        except Exception:
+                            pass
+            return
+        except KeyboardInterrupt:
+            return
+        except Exception:
+            pass
+    if not latest.is_file():
+        print(f"Waiting for {latest}... (Ctrl+C to stop)")
+    pos = 0
+    if latest.is_file():
+        lines = latest.read_text(encoding="utf-8", errors="replace").splitlines()
+        for ln in lines[-max(1, ns.lines):]:
+            print(ln)
+        pos = latest.stat().st_size
+    try:
+        while True:
+            if latest.is_file():
+                sz = latest.stat().st_size
+                if sz < pos:
+                    pos = 0
+                if sz > pos:
+                    with open(latest, "r", encoding="utf-8", errors="replace") as fh:
+                        fh.seek(pos)
+                        chunk = fh.read()
+                        pos = fh.tell()
+                    if chunk:
+                        print(chunk, end="", flush=True)
+            time.sleep(0.4)
+    except KeyboardInterrupt:
+        print()
+
+
+def _cmd_attach(db: Any, rest: list[str]) -> None:
+    srv, _ = _resolve_server(db, rest[0] if rest else "")
+    base_url, cookie_hdr = _require_daemon_session(db)
+    stop_ev = threading.Event()
+    print(f"Attached to '{srv['name']}' console. Type Minecraft commands, or `/detach` / Ctrl+C to exit.")
+
+    def _reader() -> None:
+        req = urllib.request.Request(
+            f"{base_url}/api/servers/{urllib.parse.quote(srv['id'])}/console/stream",
+            headers={"Cookie": cookie_hdr, "User-Agent": "CraftyNeko-CLI/1.09"},
+        )
+        try:
+            with _opener_for(base_url).open(req, timeout=None) as resp:
+                for raw_line in resp:
+                    if stop_ev.is_set():
+                        break
+                    s = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if s.startswith("data: "):
+                        try:
+                            obj = json.loads(s[6:])
+                            if "line" in obj:
+                                print(f"\r{obj['line']}\n> ", end="", flush=True)
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+
+    t = threading.Thread(target=_reader, daemon=True)
+    t.start()
+    try:
+        while not stop_ev.is_set():
+            line = input("> ").strip()
+            if line.lower() in ("/detach", "detach", ":q"):
+                break
+            if not line:
+                continue
+            _call_daemon_api(db, "POST", f"/api/servers/{urllib.parse.quote(srv['id'])}/command", body={"command": line})
+    except (KeyboardInterrupt, EOFError):
+        print()
+    finally:
+        stop_ev.set()
+
+
+def _bash_completion_script(prog_name: str) -> str:
+    cmds = " ".join(ALL_COMMANDS)
+    return f"""# bash completion for {prog_name}
+_{prog_name.replace('-', '_')}_complete() {{
+    local cur prev
+    cur="${{COMP_WORDS[COMP_CWORD]}}"
+    prev="${{COMP_WORDS[COMP_CWORD-1]}}"
+    if [[ $COMP_CWORD -eq 1 ]]; then
+        COMPREPLY=( $(compgen -W "{cmds}" -- "$cur") )
+        return 0
+    fi
+    case "${{COMP_WORDS[1]}}" in
+        theme)
+            COMPREPLY=( $(compgen -W "dark light cyber sunset aurora list get set" -- "$cur") ) ;;
+        neko|cat)
+            COMPREPLY=( $(compgen -W "off subtle cozy full list get set" -- "$cur") ) ;;
+        help|docs)
+            COMPREPLY=( $(compgen -W "{' '.join(TOPICS_HELP.keys())}" -- "$cur") ) ;;
+        service)
+            COMPREPLY=( $(compgen -W "status start stop restart logs" -- "$cur") ) ;;
+        ai)
+            COMPREPLY=( $(compgen -W "status set diagnose ask" -- "$cur") ) ;;
+        start|stop|restart|kill|status|info|console|attach|backup|config|exec|quickconfig|qc|icon|props|players|world|files|addon|hook)
+            local srvs
+            srvs="$({prog_name} list --json 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); print(" ".join(s["id"]+" "+s["name"].replace(" ","\\ ") for s in d.get("servers",[])))' 2>/dev/null)"
+            COMPREPLY=( $(compgen -W "$srvs" -- "$cur") ) ;;
+    esac
+}}
+complete -F _{prog_name.replace('-', '_')}_complete {prog_name}
+"""
+
+
+def _cmd_completion(args: list[str]) -> None:
+    sub = args[0].lower() if args else "bash"
+    if sub == "bash":
+        print(_bash_completion_script(PROG))
+        return
+    if sub == "zsh":
+        print("#autoload\nautoload -U +X bashcompinit && bashcompinit\n" + _bash_completion_script(PROG))
+        return
+    if sub == "install":
+        comp_dir = Path.home() / ".local" / "share" / "bash-completion" / "completions"
+        comp_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("crafty-neko", "mc", "crafty-neko-beta", "mc-beta"):
+            (comp_dir / name).write_text(_bash_completion_script(name), encoding="utf-8")
+        print(f"Installed bash completions to {comp_dir} (open a new shell or `source` the file).")
+        return
+    raise SystemExit(f"Usage: {PROG} completion <bash|zsh|install>")
+
+
+def _cmd_shell(db: Any, mc_api: Any, runtime_mgr: Any, server_mgr: Any) -> None:
+    try:
+        import readline  # noqa: E402
+        def _completer(text: str, state_idx: int) -> str | None:
+            buf = readline.get_line_buffer().lstrip()
+            parts = buf.split()
+            if len(parts) <= 1 and not buf.endswith(" "):
+                pool = ALL_COMMANDS + ["menu", "clear", "exit", "quit"]
+            else:
+                pool = [s["name"] for s in db.list_servers()] + [s["id"] for s in db.list_servers()] + list(THEMES)
+            opts = [p for p in pool if p.startswith(text)]
+            return opts[state_idx] if state_idx < len(opts) else None
+        readline.set_completer(_completer)
+        readline.parse_and_bind("tab: complete")
+    except Exception:
+        pass
+
+    print(f"Crafty Neko Interactive Shell ({PROG}). Type `help`, `menu`, any command, or `exit`.")
+    while True:
+        try:
+            line = input(f"{PROG}> ").strip()
+        except EOFError:
+            print()
+            break
+        except KeyboardInterrupt:
+            print()
+            continue
+        if not line:
+            continue
+        if line in ("exit", "quit", "q"):
+            break
+        if line == "clear":
+            print("\033[2J\033[H", end="")
+            continue
+        if line == "menu":
+            print("1) List servers   2) Create server   3) Start/Stop server\n4) Switch theme   5) Host stats & doctor   6) Docs overview   0) Back")
+            choice = input("Pick [0-6]: ").strip()
+            mapping = {
+                "1": ["list"], "2": ["create"], "5": ["stats"], "6": ["docs"],
+            }
+            if choice == "3":
+                act = input("Action (start/stop/restart) [start]: ").strip() or "start"
+                tgt = input("Server (leave blank if 1): ").strip()
+                argv = [act] + ([tgt] if tgt else [])
+            elif choice == "4":
+                th = input(f"Theme ({'/'.join(THEMES)}): ").strip()
+                argv = ["theme", th] if th else ["theme"]
+            elif choice in mapping:
+                argv = mapping[choice]
+            else:
+                continue
+        else:
+            try:
+                argv = shlex.split(line)
+            except ValueError as exc:
+                print(f"Parse error: {exc}")
+                continue
+        try:
+            _dispatch(argv, db, mc_api, runtime_mgr, server_mgr)
+        except SystemExit as exc:
+            if exc.code not in (None, 0):
+                print(exc.code)
+        except Exception as exc:
+            print(f"Error: {exc}")
+
+
+# ---- Entrypoint ----
+
+def _dispatch(raw: list[str], db: Any, mc_api: Any, runtime_mgr: Any, server_mgr: Any) -> None:
+    as_json = False
+    if "--json" in raw:
+        as_json = True
+        raw = [a for a in raw if a != "--json"]
+
+    if not raw or raw[0] in ("-h", "--help"):
+        _print_overview_help(db, server_mgr)
+        return
+
+    # Normalize multi-word natural phrases like `crafty-neko create server`
+    if len(raw) >= 2:
+        pair = (raw[0].lower(), raw[1].lower())
+        if pair in (("create", "server"), ("new", "server"), ("add", "server")):
+            raw = ["create-server"] + raw[2:]
+        elif pair in (("delete", "server"), ("remove", "server")):
+            raw = ["delete-server"] + raw[2:]
+        elif pair == ("reset", "password"):
+            raw = ["reset-password"] + raw[2:]
+        elif pair in (("set", "theme"), ("change", "theme")):
+            raw = ["theme", "set"] + raw[2:]
+        elif pair == ("get", "theme"):
+            raw = ["theme", "get"] + raw[2:]
+
+    cmd = raw[0].lower()
+    rest = raw[1:]
+
+    if cmd == "help":
+        if rest and rest[0].lower() in TOPICS_HELP:
+            print(TOPICS_HELP[rest[0].lower()].format(prog=PROG))
+        else:
+            _print_overview_help(db, server_mgr)
+        return
+
+    if cmd in ("manual", "man"):
+        _cmd_manual()
+        return
+    if cmd == "docs":
+        _cmd_docs(db, server_mgr, rest)
+        return
+    if cmd == "search":
+        _cmd_search(rest)
+        return
+    if cmd == "completion":
+        _cmd_completion(rest)
+        return
+    if cmd in ("shell", "interactive", "menu", "tui"):
+        _cmd_shell(db, mc_api, runtime_mgr, server_mgr)
+        return
+
+    if cmd in ("version", "--version", "-V"):
+        info = {
+            "panel_name": db.get_setting("panel_name", "Crafty Neko"),
+            "version": db.get_setting("panel_version", "1.09"),
+            "channel": "beta" if _is_beta(db, server_mgr) else "stable",
+            "port": _panel_port(db),
+            "app_dir": str(APP_DIR),
+        }
+        if as_json:
+            _print_out(info, True)
+        else:
+            print(f"{info['panel_name']} v{info['version']} ({info['channel']}, port {info['port']})")
+        return
+
+    if cmd == "login":
+        _cmd_login(db, rest)
+        return
+    if cmd == "logout":
+        _cmd_logout(db)
+        return
+    if cmd == "whoami":
+        _cmd_whoami(db, as_json)
+        return
+
+    if cmd in ("stats", "dashboard", "top"):
+        _cmd_stats(db, runtime_mgr, server_mgr, as_json)
+        return
+    if cmd in ("doctor", "health", "check"):
+        _cmd_doctor(db, runtime_mgr, server_mgr, as_json)
+        return
+    if cmd == "service":
+        _cmd_service(db, server_mgr, rest, as_json)
+        return
+    if cmd == "ai":
+        _cmd_ai(db, server_mgr, rest, as_json)
+        return
+    if cmd in ("quickconfig", "qc"):
+        _cmd_quickconfig(db, server_mgr, rest, as_json)
+        return
+    if cmd == "icon":
+        _cmd_icon(db, server_mgr, rest)
+        return
+    if cmd == "storage":
+        _cmd_storage(db, runtime_mgr, as_json)
+        return
+    if cmd == "metrics":
+        _cmd_metrics(db, rest, as_json)
+        return
+    if cmd == "2fa":
+        _cmd_2fa(db, rest, as_json)
+        return
+
+    if cmd in ("list", "ls"):
+        _cmd_list(db, as_json)
+        return
+    if cmd == "versions":
+        sw = rest[0].lower() if rest else "paper"
+        vers = mc_api.list_versions(sw)
+        if as_json:
+            _print_out({"software": sw, "versions": vers}, True)
+        else:
+            print("\n".join(vers))
+        return
+
+    if cmd in ("create-server", "new-server", "create", "new"):
+        _cmd_create_server(db, mc_api, server_mgr, rest, as_json)
+        return
+    if cmd in ("import-modrinth", "import-curseforge", "import-url", "import-file", "import-folder"):
+        _cmd_import_pack(cmd.split("-", 1)[1], db, server_mgr, rest, as_json)
+        return
+    if cmd == "palworld":
+        if len(rest) < 2 or rest[0] not in ("check-update", "update"):
+            raise SystemExit(f"Usage: {PROG} palworld <check-update|update> <server>")
+        sub, target = rest[0], rest[1]
+        srv, _ = _resolve_server(db, target)
+        mgr = server_mgr.ServerManager(start_workers=False)
+        if sub == "check-update":
+            res = mgr.check_palworld_updates(srv["id"])
+            if as_json:
+                _print_out(res, True)
+            else:
+                print(f"Status: {res['status']} | Auto-update: OFF | Depot: {res['depot_id']}")
+                print(f"Installed Build/Manifest: {res.get('installed_buildid') or '-'} / {res.get('installed_manifest') or 'unknown'}")
+                print(f"Latest Steam Build/Manifest: {res.get('latest_buildid') or '?'} / {res.get('latest_manifest') or '?'}")
+            return
+        _ensure_stopped(db, srv, "updating Palworld server")
+        mgr.request_palworld_update(srv["id"], actor="linux-console")
+        final_srv = _wait_for_install(db, mgr, srv["id"], as_json)
+        if final_srv.get("install_state") == "error":
+            raise SystemExit(f"Palworld update failed: {final_srv.get('install_error')}")
+        _print_out({"server": final_srv}, True) if as_json else print(f"[UPDATED] {final_srv['name']} (manifest synced)")
+        return
+
+    if cmd in ("delete-server", "delete", "rm"):
+        yes = "--yes" in rest
+        pos = [a for a in rest if a != "--yes"]
+        if not pos:
+            raise SystemExit(f"Usage: {PROG} delete <server> --yes")
+        srv, _ = _resolve_server(db, " ".join(pos))
+        _ensure_stopped(db, srv, "deleting the server")
+        _require_confirm(yes, f"PERMANENTLY delete server '{srv['name']}' ({srv['id']}) and all its files?")
+        server_mgr.ServerManager(start_workers=False).delete_server(srv["id"], actor="linux-console")
+        print(f"Deleted server '{srv['name']}' ({srv['id']}).")
+        return
+
+    if cmd == "clone":
+        if not rest:
+            raise SystemExit(f"Usage: {PROG} clone <server> --name NEW_NAME [--port P]")
+        srv, _ = _resolve_server(db, rest[0])
+        p = argparse.ArgumentParser(prog=f"{PROG} clone <server>")
+        p.add_argument("--name", required=True)
+        p.add_argument("--port", type=int, default=0)
+        ns = p.parse_args(rest[1:])
+        _ensure_stopped(db, srv, "cloning")
+        port = ns.port or db.get_next_available_port()
+        cloned = server_mgr.ServerManager(start_workers=False).clone_server(srv["id"], ns.name, port, actor="linux-console")
+        if as_json:
+            _print_out({"server": cloned}, True)
+        else:
+            print(f"Cloned '{srv['name']}' -> '{cloned['name']}' ({cloned['id']}) on :{cloned['port']}")
+        return
+
+    if cmd == "reinstall":
+        if not rest:
+            raise SystemExit(f"Usage: {PROG} reinstall <server> [--software SW] [--version V]")
+        srv, _ = _resolve_server(db, rest[0])
+        p = argparse.ArgumentParser(prog=f"{PROG} reinstall <server>")
+        p.add_argument("--software", default=None)
+        p.add_argument("--version", default=None)
+        ns = p.parse_args(rest[1:])
+        _ensure_stopped(db, srv, "reinstalling/upgrading software")
+        mgr = server_mgr.ServerManager(start_workers=False)
+        mgr.reinstall_server(srv["id"], software=ns.software, mc_version=ns.version, actor="linux-console")
+        final_srv = _wait_for_install(db, mgr, srv["id"], as_json)
+        if final_srv.get("install_state") == "error":
+            raise SystemExit(f"Reinstall failed: {final_srv.get('install_error')}")
+        if as_json:
+            _print_out({"server": final_srv}, True)
+        else:
+            print(f"[READY] {final_srv['name']} -> {final_srv['software']} {final_srv['mc_version']}")
+        return
+
+    if cmd == "bulk":
+        if not rest or rest[0] not in ("start_all", "stop_all", "restart_all"):
+            raise SystemExit(f"Usage: {PROG} bulk <start_all|stop_all|restart_all>")
+        op = rest[0].split("_", 1)[0]
+        base_url = _base_url(db)
+        results = []
+        for s in db.list_servers():
+            if s.get("install_state") != "ready" or not s.get("action_token"):
+                continue
+            try:
+                res = _call_hook(base_url, s["id"], op, s["action_token"])
+                results.append({"id": s["id"], "name": s["name"], "state": (res.get("server") or {}).get("state", "?")})
+            except SystemExit as exc:
+                results.append({"id": s["id"], "name": s["name"], "error": str(exc)})
+        if as_json:
+            _print_out({"results": results}, True)
+        else:
+            for r in results:
+                print(f"{r['name']:<26} {r.get('state') or r.get('error')}")
+        return
+
+    if cmd == "config":
+        _cmd_config(db, server_mgr, rest, as_json)
+        return
+    if cmd == "exec":
+        _cmd_exec(db, server_mgr, rest, as_json)
+        return
+    if cmd == "theme":
+        _cmd_theme(db, rest, as_json)
+        return
+    if cmd in ("neko", "cat"):
+        _cmd_neko(db, rest, as_json)
+        return
+    if cmd == "set":
+        _cmd_setting(db, ["set"] + rest, as_json)
+        return
+    if cmd == "get":
+        _cmd_setting(db, ["get"] + rest, as_json)
+        return
+    if cmd in ("view",):
+        if not rest:
+            cur = db.get_setting("default_browse_view", "grid")
+            _print_out({"default_browse_view": cur}, True) if as_json else print(f"{cur} (options: {', '.join(BROWSE_VIEWS)})")
+        else:
+            _cmd_setting(db, ["set", "default_browse_view", rest[0]], as_json)
+        return
+    if cmd == "port":
+        if not rest:
+            p_val = _panel_port(db)
+            _print_out({"panel_port": p_val}, True) if as_json else print(p_val)
+        else:
+            _cmd_panel(db, server_mgr, ["set-port", rest[0]], as_json)
+        return
+    if cmd == "name":
+        if not rest:
+            nm = db.get_setting("panel_name", "Crafty Neko")
+            _print_out({"panel_name": nm}, True) if as_json else print(nm)
+        else:
+            _cmd_panel(db, server_mgr, ["set-name"] + rest, as_json)
+        return
+    if cmd == "curseforge":
+        if not rest:
+            k = db.get_setting("curseforge_api_key", "")
+            masked = f"{'*' * max(0, len(k) - 4)}{k[-4:]}" if k else "(unset)"
+            _print_out({"configured": bool(k), "masked": masked}, True) if as_json else print(f"curseforge_api_key: {masked}")
+        elif rest[0].lower() == "clear":
+            db.set_setting("curseforge_api_key", "")
+            print("Cleared CurseForge API key.")
+        else:
+            db.set_setting("curseforge_api_key", rest[0].strip())
+            print("Saved CurseForge API key.")
+        return
+    if cmd in ("setting", "settings"):
+        _cmd_setting(db, rest, as_json)
+        return
+    if cmd == "panel":
+        _cmd_panel(db, server_mgr, rest, as_json)
+        return
+    if cmd == "about":
+        _cmd_about(db, rest, as_json)
+        return
+    if cmd == "shortcuts":
+        _cmd_shortcuts(db, rest, as_json)
+        return
+    if cmd == "props":
+        _cmd_props(db, server_mgr, rest, as_json)
+        return
+    if cmd == "players":
+        _cmd_players(db, server_mgr, rest, as_json)
+        return
+    if cmd in ("world", "worlds"):
+        _cmd_world(db, server_mgr, rest, as_json)
+        return
+    if cmd in ("addon", "addons"):
+        _cmd_addon(db, mc_api, server_mgr, rest, as_json)
+        return
+    if cmd == "modpack":
+        mgr = server_mgr.ServerManager(start_workers=False)
+        if not hasattr(mgr, "check_modpack_updates"):
+            raise SystemExit("Modpack updater commands require the Beta channel (`crafty-neko-beta`).")
+        preserve = "--no-preserve-configs" not in rest
+        pos_rest = [a for a in rest if a != "--no-preserve-configs"]
+        if len(pos_rest) < 2:
+            raise SystemExit(f"Usage: {PROG} modpack <link|updates|update> <server> ...")
+        sub = pos_rest[0].lower()
+        srv, _ = _resolve_server(db, pos_rest[1])
+        if sub == "link" and len(pos_rest) >= 4:
+            mgr.link_modpack(srv["id"], pos_rest[2], pos_rest[3], actor="linux-console")
+            print(f"Linked '{srv['name']}' to {pos_rest[2]}:{pos_rest[3]}.")
+            return
+        if sub == "updates":
+            res = mgr.check_modpack_updates(srv["id"])
+            _print_out(res, True) if as_json else print(json.dumps(res, indent=2))
+            return
+        if sub == "update":
+            if len(pos_rest) < 3:
+                raise SystemExit(f"Usage: {PROG} modpack update <server> <version_id> [--no-preserve-configs]")
+            _ensure_stopped(db, srv, "updating modpack")
+            mgr.update_modpack(srv["id"], version_id=pos_rest[2], preserve_configs=preserve, actor="linux-console")
+            final_srv = _wait_for_install(db, mgr, srv["id"], as_json)
+            if final_srv.get("install_state") == "error":
+                raise SystemExit(f"Modpack update failed: {final_srv.get('install_error')}")
+            if as_json:
+                _print_out({"server": final_srv}, True)
+            else:
+                print(f"[READY] Updated '{final_srv.get('name', srv['id'])}'.")
+            return
+        raise SystemExit(f"Usage: {PROG} modpack <link|updates|update> <server> ...")
+
+    if cmd in ("files", "file"):
+        _cmd_files(db, server_mgr, rest, as_json)
+        return
+    if cmd in ("backup", "backups"):
+        _cmd_backup(db, server_mgr, rest, as_json)
+        return
+    if cmd == "cloud":
+        import cloud_backup  # noqa: E402
+        sub = rest[0].lower() if rest else "get"
+        if sub == "get":
+            print(json.dumps(cloud_backup.get_config(mask_secrets=True), indent=2))
+            return
+        if sub == "test":
+            print(json.dumps(cloud_backup.test_connection(), indent=2))
+            return
+        if sub == "backup-all":
+            mgr = server_mgr.ServerManager(start_workers=False)
+            print(json.dumps(mgr.backup_all_servers(actor="linux-console"), indent=2))
+            return
+        if sub == "sync-all":
+            mgr = server_mgr.ServerManager(start_workers=False)
+            print(json.dumps(mgr.sync_all_latest_backups(actor="linux-console"), indent=2))
+            return
+        if sub == "set":
+            updates = {}
+            bool_keys = (
+                "auto_sync",
+                "global_backup_enabled",
+                "global_backup_only_online",
+                "s3_clear_secret",
+                "webdav_clear_pass",
+                "sftp_clear_pass",
+            )
+            for pair in rest[1:]:
+                if "=" in pair:
+                    k, v = pair.split("=", 1)
+                    ks = k.strip()
+                    updates[ks] = (_parse_bool(v) if ks in bool_keys else v)
+            if not updates:
+                raise SystemExit(f"Usage: {PROG} cloud set provider=local_dir|sftp|webdav|s3|rclone|none ...")
+            print(json.dumps(cloud_backup.save_config(updates), indent=2))
+            return
+        if sub == "sync" and len(rest) >= 3:
+            srv, _ = _resolve_server(db, rest[1])
+            mgr = server_mgr.ServerManager(start_workers=False)
+            bpath = mgr.get_backup_path(srv["id"], rest[2])
+            print(json.dumps(cloud_backup.upload_backup(srv["id"], bpath, actor="linux-console"), indent=2))
+            return
+        raise SystemExit(f"Usage: {PROG} cloud <get|set|test|sync|backup-all|sync-all> ...")
+
+    if cmd in ("schedule", "schedules"):
+        _cmd_schedule(db, rest, as_json)
+        return
+    if cmd in ("webhook", "webhooks"):
+        _cmd_webhook(db, rest, as_json)
+        return
+    if cmd == "tunnel":
+        _cmd_tunnel(db, rest, as_json)
+        return
+    if cmd == "java":
+        _cmd_java(runtime_mgr, rest, as_json)
+        return
+    if cmd in ("users", "user"):
+        _cmd_users(db, rest, as_json)
+        return
+    if cmd in ("role", "roles"):
+        _cmd_role(db, rest, as_json)
+        return
+    if cmd in ("reset-password", "passwd"):
+        _cmd_reset_password(db, rest)
+        return
+    if cmd in ("logs", "log"):
+        _cmd_logs(db, server_mgr, rest, as_json)
+        return
+
+    if cmd == "cmd":
+        if len(rest) < 2:
+            raise SystemExit(f"Usage: {PROG} cmd <server> <command...>")
+        srv, _ = _resolve_server(db, rest[0])
+        mc_cmd = " ".join(rest[1:])
+        _call_daemon_api(db, "POST", f"/api/servers/{urllib.parse.quote(srv['id'])}/command", body={"command": mc_cmd})
+        print(f"Sent to '{srv['name']}': > {mc_cmd}")
+        return
+
+    if cmd == "console":
+        _cmd_console(db, server_mgr, rest)
+        return
+    if cmd == "attach":
+        _cmd_attach(db, rest)
+        return
+
+    if cmd == "hook":
+        regen = "--regenerate" in rest
+        pos = [a for a in rest if a != "--regenerate"]
+        srv, base_url = _resolve_server(db, " ".join(pos))
+        if regen:
+            tok = secrets.token_urlsafe(20)
+            db.update_server_fields(srv["id"], action_token=tok)
+            db.add_audit_log("linux-console", "hook", f"Rotated action token for '{srv['id']}' via CLI")
+        else:
+            tok = srv.get("action_token") or ""
+        if as_json:
+            _print_out({"server_id": srv["id"], "token": tok, "urls": {a: f"{base_url}/api/hooks/{srv['id']}/{a}?token={tok}" for a in ("status", "start", "stop", "restart", "kill", "backup")}}, True)
+            return
+        for act in ("status", "start", "stop", "restart", "kill", "backup"):
+            print(f"{act:<8} {base_url}/api/hooks/{srv['id']}/{act}?token={tok}")
+        return
+
+    target = " ".join(rest).strip()
+    if cmd in ("status", "info"):
+        srv, base_url = _resolve_server(db, target)
+        st = _live_daemon_state(base_url, srv)
+        out = dict(srv)
+        out.pop("action_token", None)
+        out["live"] = st or {"state": "unknown (panel stopped)"}
+        if as_json:
+            _print_out(out, True)
+            return
+        live_st = (st or {}).get("state", "unknown (panel stopped)")
+        players = ", ".join((st or {}).get("online_players") or []) or "none"
+        print(f"Name:         {srv['name']} ({srv['id']})")
+        print(f"Software:     {srv['software']} {srv['mc_version']}")
+        print(f"Launch:       [{srv.get('launch_mode', 'jar')}] {srv.get('launch_target', '')}")
+        print(f"Port / RAM:   :{srv['port']} / {srv['memory_mb']} MB (Java {srv['java_major']})")
+        print(f"Install:      {srv.get('install_state', '?')}")
+        print(f"Live State:   {live_st} | Players: {players}")
+        print(f"Directory:    {server_mgr.ServerManager(start_workers=False).server_dir(srv['id'])}")
+        return
+
+    if cmd not in ("start", "stop", "restart", "kill"):
+        close = difflib.get_close_matches(cmd, ALL_COMMANDS, n=3, cutoff=0.55)
+        hint = f" Did you mean: {', '.join(close)}?" if close else ""
+        raise SystemExit(f"Unknown command '{cmd}'.{hint} Run `{PROG} help` or `{PROG} search {cmd}`.")
+
+    if os.environ.get("CRAFTY_NEKO_URL") and os.environ.get("CRAFTY_NEKO_TOKEN"):
+        if not target:
+            raise SystemExit(f"Usage: {PROG} {cmd} <server>")
+        base_url = os.environ["CRAFTY_NEKO_URL"].rstrip("/")
+        sid = target
+        tok = os.environ["CRAFTY_NEKO_TOKEN"]
+    else:
+        srv, base_url = _resolve_server(db, target)
+        sid = srv["id"]
+        tok = srv.get("action_token") or ""
+        if not tok:
+            raise SystemExit(f"Server '{sid}' has no action token yet.")
+
+    res = _call_hook(base_url, sid, cmd, tok)
+    if as_json:
+        _print_out(res, True)
+        return
+    st = res.get("server", {})
+    players = ", ".join(st.get("online_players") or []) or "none"
+    print(f"[{cmd.upper()}] {st.get('name', sid)} ({sid}) | state={st.get('state', '?')} | port={st.get('port', '?')} | players={players}")
+
+
+def main() -> None:
+    db, mc_api, runtime_mgr, server_mgr = _import_backend()
+    _dispatch(list(sys.argv[1:]), db, mc_api, runtime_mgr, server_mgr)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, RuntimeError, FileNotFoundError, PermissionError) as exc:
+        raise SystemExit(f"Error: {exc}") from exc
