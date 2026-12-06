@@ -1,16 +1,12 @@
-# Runtime data, secrets, and user-managed worlds/backups
 data/
 servers/
 backups/
 java/
-runtimes/
+logs/
+tmp/
 __pycache__/
 *.pyc
-*.pyo
-*.tar.gz
-.env
-
-# Downloaded external binaries (installed via install.sh / runtime)
+*-portable.tar.gz
 bin/bore
 bin/playit
 bin/playitd

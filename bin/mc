@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Crafty Neko external CLI controller (`crafty-neko` / `mc`).
+"""Sanourah external CLI controller (`sanourah` / `crafty-neko` / `mc`).
 
-Manage every aspect of Crafty Neko servers, configurations, executables,
+Manage every aspect of Sanourah servers, configurations, executables,
 themes, settings, files, worlds, mods/plugins, backups, schedules, webhooks,
 tunnels, Java runtimes, users, roles, and logs directly from the terminal.
 """
@@ -11,13 +11,11 @@ from __future__ import annotations
 import argparse
 import difflib
 import getpass
-import http.cookiejar
 import json
 import os
 import secrets
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -51,7 +49,11 @@ def _badge_color(state: str, enabled: bool) -> str:
     return _c("2", state, enabled)
 
 APP_DIR = Path(__file__).resolve().parent.parent
-PROG = Path(sys.argv[0]).name or "crafty-neko"
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+import version  # noqa: E402
+
+PROG = Path(sys.argv[0]).name or "sanourah"
 
 THEMES = ("dark", "light", "cyber", "sunset", "aurora")
 CAT_MODES = ("off", "subtle", "cozy", "full")
@@ -247,12 +249,21 @@ def _import_backend() -> tuple[Any, Any, Any, Any]:
 
 def _panel_port(db: Any) -> int:
     default_port = "8081" if "beta" in str(APP_DIR).lower() else "8080"
-    return int(os.environ.get("CRAFTY_NEKO_PORT") or db.get_setting("panel_port", default_port) or default_port)
+    return int(
+        os.environ.get("SANOURAH_PORT")
+        or os.environ.get("CRAFTY_NEKO_PORT")
+        or db.get_setting("panel_port", default_port)
+        or default_port
+    )
 
 
 def _base_url(db: Any) -> str:
     port = _panel_port(db)
-    return (os.environ.get("CRAFTY_NEKO_URL") or f"http://127.0.0.1:{port}").rstrip("/")
+    return (
+        os.environ.get("SANOURAH_URL")
+        or os.environ.get("CRAFTY_NEKO_URL")
+        or f"http://127.0.0.1:{port}"
+    ).rstrip("/")
 
 
 def _is_beta(db: Any, server_mgr: Any) -> bool:
@@ -262,13 +273,18 @@ def _is_beta(db: Any, server_mgr: Any) -> bool:
 
 
 def _session_file(port: int) -> Path:
-    cfg_dir = Path.home() / ".config" / "crafty-neko"
+    cfg_dir = Path.home() / ".config" / "sanourah"
+    legacy_dir = Path.home() / ".config" / "crafty-neko"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(cfg_dir, 0o700)
     except OSError:
         pass
-    return cfg_dir / f"session-{port}.json"
+    target = cfg_dir / f"session-{port}.json"
+    legacy = legacy_dir / f"session-{port}.json"
+    if not target.is_file() and legacy.is_file():
+        return legacy
+    return target
 
 
 def _load_saved_session(port: int) -> dict[str, Any] | None:
@@ -314,7 +330,7 @@ def _http_json(
     headers = {
         "Origin": base_url,
         "Referer": f"{base_url}/",
-        "User-Agent": "CraftyNeko-CLI/1.09",
+        "User-Agent": version.USER_AGENT,
     }
     if data is not None:
         headers["Content-Type"] = "application/json"
@@ -351,6 +367,27 @@ class _HttpCliError(RuntimeError):
         self.payload = payload
 
 
+def _resolve_log_path(sdir: Path, software: str = "") -> Path:
+    sw = (software or "").lower()
+    if sw == "palworld":
+        pal_log = sdir / "Pal" / "Saved" / "Logs" / "Pal.log"
+        if pal_log.is_file():
+            return pal_log
+        logs_dir = sdir / "Pal" / "Saved" / "Logs"
+        if logs_dir.is_dir():
+            cands = sorted((p for p in logs_dir.glob("*.log") if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+            if cands:
+                return cands[0]
+    if sw == "factorio":
+        fac = sdir / "factorio-current.log"
+        if fac.is_file():
+            return fac
+    san_log = sdir / "sanourah-server.log"
+    if san_log.is_file():
+        return san_log
+    return sdir / "logs" / "latest.log"
+
+
 def _call_hook(base_url: str, server_id: str, action: str, token: str) -> dict[str, Any]:
     timeout = 180 if action == "backup" else 25
     try:
@@ -360,7 +397,7 @@ def _call_hook(base_url: str, server_id: str, action: str, token: str) -> dict[s
             f"/api/hooks/{urllib.parse.quote(server_id)}/{urllib.parse.quote(action)}",
             body={},
             extra_headers={
-                "X-Crafty-Neko-Token": token,
+                "X-Sanourah-Token": token,
             },
             timeout=timeout,
         )
@@ -563,8 +600,8 @@ def _scan_executables(sdir: Path, srv: dict[str, Any], is_beta: bool) -> list[di
 
 
 def _print_overview_help(db: Any, server_mgr: Any) -> None:
-    name = db.get_setting("panel_name", "Crafty Neko")
-    ver = db.get_setting("panel_version", "1.09")
+    name = db.get_setting("panel_name", version.APP_NAME)
+    ver = db.get_setting("panel_version", version.VERSION)
     beta_tag = " (Beta)" if _is_beta(db, server_mgr) else ""
     clr = _use_color(False)
     print(f"""{_c('1;36', f'{name} v{ver}{beta_tag}', clr)} — Full Linux CLI (`{PROG}`)
@@ -764,7 +801,7 @@ def _cmd_create_server(db: Any, mc_api: Any, server_mgr: Any, args: list[str], a
     online_mode = not ns.offline
 
     if (not name or not sw or (not ver and sw != "palworld")) and sys.stdin.isatty():
-        print("Crafty Neko — Create Game Server")
+        print(f"{version.APP_NAME} — Create Game Server")
         if not name:
             name = input("Server name: ").strip()
         if not sw:
@@ -1205,7 +1242,7 @@ def _validate_and_set_setting(db: Any, key: str, value: str, raw: bool = False) 
         elif k == "panel_version":
             if not v or len(v) > 24:
                 raise SystemExit("panel_version must be 1..24 characters.")
-        elif k in ("tunnel_auto_restore", "tunnel_playit_autostart", "cloud_auto_sync", "cloud_backup_auto_sync"):
+        elif k in ("tunnel_auto_restore", "tunnel_playit_autostart", "cloud_backup_auto_sync"):
             v = "1" if _parse_bool(v) else "0"
         elif k in ("ai_base_url", "cloud_s3_endpoint", "cloud_webdav_url"):
             if v and not (v.startswith("http://") or v.startswith("https://")):
@@ -1224,10 +1261,18 @@ def _cmd_setting(db: Any, args: list[str], as_json: bool) -> None:
         with db.get_conn() as conn:
             rows = conn.execute("SELECT key, value FROM settings ORDER BY key ASC").fetchall()
         out = {}
-        secret_keys = {"session_secret", "metrics_token", "curseforge_api_key", "ai_api_key", "cloud_s3_secret_key", "cloud_webdav_pass", "tunnel_playit_secret"}
+        secret_keys = {
+            "session_secret",
+            "metrics_token",
+            "curseforge_api_key",
+            "ai_api_key",
+            "cloud_s3_secret_key",
+            "cloud_webdav_pass",
+            "cloud_sftp_pass",
+        }
         for r in rows:
             k, val = r["key"], r["value"]
-            if (k in secret_keys or "secret" in k or "password" in k or "token" in k or "key" in k) and not show_secrets:
+            if (k in secret_keys or "secret" in k or "password" in k or "pass" in k or "token" in k or "key" in k) and not show_secrets:
                 val = f"{'*' * min(8, len(val))}{val[-4:]}" if val else ""
             out[k] = val
         if as_json:
@@ -1240,7 +1285,19 @@ def _cmd_setting(db: Any, args: list[str], as_json: bool) -> None:
     if sub == "get":
         if len(pos) < 2:
             raise SystemExit(f"Usage: {PROG} setting get <key>")
-        val = db.get_setting(pos[1], "")
+        k = pos[1]
+        val = db.get_setting(k, "")
+        secret_keys = {
+            "session_secret",
+            "metrics_token",
+            "curseforge_api_key",
+            "ai_api_key",
+            "cloud_s3_secret_key",
+            "cloud_webdav_pass",
+            "cloud_sftp_pass",
+        }
+        if (k in secret_keys or "secret" in k or "password" in k or "pass" in k or "token" in k or "key" in k) and not show_secrets:
+            val = f"{'*' * min(8, len(val))}{val[-4:]}" if val else ""
         if as_json:
             _print_out({pos[1]: val}, True)
         else:
@@ -1268,8 +1325,8 @@ def _cmd_panel(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None
 
     if sub == "info":
         info = {
-            "panel_name": db.get_setting("panel_name", "Crafty Neko"),
-            "panel_version": db.get_setting("panel_version", "1.09"),
+            "panel_name": db.get_setting("panel_name", version.APP_NAME),
+            "panel_version": db.get_setting("panel_version", version.VERSION),
             "channel": "beta" if beta else "stable",
             "port": _panel_port(db),
             "default_theme": db.get_setting("default_theme", "dark"),
@@ -1315,8 +1372,8 @@ def _cmd_about(db: Any, args: list[str], as_json: bool) -> None:
     sub = args[0].lower() if args else "get"
     if sub == "get":
         data = {
-            "panel_name": db.get_setting("panel_name", "Crafty Neko"),
-            "panel_version": db.get_setting("panel_version", "1.09"),
+            "panel_name": db.get_setting("panel_name", version.APP_NAME),
+            "panel_version": db.get_setting("panel_version", version.VERSION),
             "owner_name": db.get_setting("about_owner_name", ""),
             "email": db.get_setting("about_email", ""),
             "contact": db.get_setting("about_contact", ""),
@@ -1939,9 +1996,9 @@ def _cmd_webhook(db: Any, args: list[str], as_json: bool) -> None:
                 raise SystemExit("Webhook not found.")
             code = webhooks.send_webhook_sync(
                 hook["url"], hook.get("webhook_type", "discord"), "test",
-                f"{db.get_setting('panel_name', 'Crafty Neko')} Test",
+                f"{db.get_setting('panel_name', version.APP_NAME)} Test",
                 hook.get("server_id") or "global",
-                f"Test alert from {db.get_setting('panel_name', 'Crafty Neko')} CLI.",
+                f"Test alert from {db.get_setting('panel_name', version.APP_NAME)} CLI.",
             )
             print(f"Delivered test webhook #{wid} (HTTP {code}).")
         else:
@@ -2198,7 +2255,7 @@ def _cmd_reset_password(db: Any, raw_args: list[str]) -> None:
     pos = [a for a in raw_args if a != "--disable-2fa"]
     users = db.list_users()
     if not users:
-        raise SystemExit("No Crafty Neko accounts exist yet. Open the web UI or run `user add`.")
+        raise SystemExit(f"No {version.APP_NAME} accounts exist yet. Open the web UI or run `user add`.")
     if pos:
         target = " ".join(pos).strip()
     elif len(users) == 1:
@@ -2353,8 +2410,8 @@ def _cmd_stats(db: Any, runtime_mgr: Any, server_mgr: Any, as_json: bool) -> Non
     net = tunnel_mgr.get_network_info()
     unit = _service_unit(db, server_mgr)
     out = {
-        "panel_name": db.get_setting("panel_name", "Crafty Neko"),
-        "version": db.get_setting("panel_version", "1.09"),
+        "panel_name": db.get_setting("panel_name", version.APP_NAME),
+        "version": db.get_setting("panel_version", version.VERSION),
         "channel": "beta" if _is_beta(db, server_mgr) else "stable",
         "port": port,
         "reachable": reachable,
@@ -2532,7 +2589,7 @@ def _cmd_ai(db: Any, server_mgr: Any, args: list[str], as_json: bool) -> None:
                 raise SystemExit(f"Usage: {PROG} ai ask <server> <question...>")
             srv, base_url = _resolve_server(db, args[1])
         sdir = mgr.server_dir(srv["id"])
-        latest = sdir / "logs" / "latest.log"
+        latest = _resolve_log_path(sdir, srv.get("software", ""))
         lines = latest.read_text(encoding="utf-8", errors="replace").splitlines()[-320:] if latest.is_file() else []
         srv_ctx = mgr.get_server(srv["id"])
         live_st = _live_daemon_state(base_url, srv)
@@ -2746,19 +2803,19 @@ def _cmd_console(db: Any, server_mgr: Any, rest: list[str]) -> None:
             return
         except SystemExit:
             pass
-    latest = server_mgr.ServerManager(start_workers=False).server_dir(srv["id"]) / "logs" / "latest.log"
+    latest = _resolve_log_path(server_mgr.ServerManager(start_workers=False).server_dir(srv["id"]), srv.get("software", ""))
     if not ns.follow:
         if latest.is_file():
             for ln in latest.read_text(encoding="utf-8", errors="replace").splitlines()[-max(1, ns.lines):]:
                 print(ln)
         else:
-            print(f"No logs/latest.log yet for '{srv['name']}'. (Tip: `{PROG} login` to view live memory console)")
+            print(f"No log file yet for '{srv['name']}'. (Tip: `{PROG} login` to view live memory console)")
         return
     if sess and sess.get("cookie_header"):
         base_url = _base_url(db)
         req = urllib.request.Request(
             f"{base_url}/api/servers/{urllib.parse.quote(srv['id'])}/console/stream",
-            headers={"Cookie": str(sess["cookie_header"]), "User-Agent": "CraftyNeko-CLI/1.09"},
+            headers={"Cookie": str(sess["cookie_header"]), "User-Agent": version.USER_AGENT},
         )
         try:
             with _opener_for(base_url).open(req, timeout=None) as resp:
@@ -2811,7 +2868,7 @@ def _cmd_attach(db: Any, rest: list[str]) -> None:
     def _reader() -> None:
         req = urllib.request.Request(
             f"{base_url}/api/servers/{urllib.parse.quote(srv['id'])}/console/stream",
-            headers={"Cookie": cookie_hdr, "User-Agent": "CraftyNeko-CLI/1.09"},
+            headers={"Cookie": cookie_hdr, "User-Agent": version.USER_AGENT},
         )
         try:
             with _opener_for(base_url).open(req, timeout=None) as resp:
@@ -2888,7 +2945,7 @@ def _cmd_completion(args: list[str]) -> None:
     if sub == "install":
         comp_dir = Path.home() / ".local" / "share" / "bash-completion" / "completions"
         comp_dir.mkdir(parents=True, exist_ok=True)
-        for name in ("crafty-neko", "mc", "crafty-neko-beta", "mc-beta"):
+        for name in ("sanourah", "sanourah-beta", "crafty-neko", "mc", "crafty-neko-beta", "mc-beta"):
             (comp_dir / name).write_text(_bash_completion_script(name), encoding="utf-8")
         print(f"Installed bash completions to {comp_dir} (open a new shell or `source` the file).")
         return
@@ -2912,7 +2969,7 @@ def _cmd_shell(db: Any, mc_api: Any, runtime_mgr: Any, server_mgr: Any) -> None:
     except Exception:
         pass
 
-    print(f"Crafty Neko Interactive Shell ({PROG}). Type `help`, `menu`, any command, or `exit`.")
+    print(f"Sanourah Interactive Shell ({PROG}). Type `help`, `menu`, any command, or `exit`.")
     while True:
         try:
             line = input(f"{PROG}> ").strip()
@@ -3015,8 +3072,8 @@ def _dispatch(raw: list[str], db: Any, mc_api: Any, runtime_mgr: Any, server_mgr
 
     if cmd in ("version", "--version", "-V"):
         info = {
-            "panel_name": db.get_setting("panel_name", "Crafty Neko"),
-            "version": db.get_setting("panel_version", "1.09"),
+            "panel_name": db.get_setting("panel_name", version.APP_NAME),
+            "version": db.get_setting("panel_version", version.VERSION),
             "channel": "beta" if _is_beta(db, server_mgr) else "stable",
             "port": _panel_port(db),
             "app_dir": str(APP_DIR),
@@ -3210,7 +3267,7 @@ def _dispatch(raw: list[str], db: Any, mc_api: Any, runtime_mgr: Any, server_mgr
         return
     if cmd == "name":
         if not rest:
-            nm = db.get_setting("panel_name", "Crafty Neko")
+            nm = db.get_setting("panel_name", version.APP_NAME)
             _print_out({"panel_name": nm}, True) if as_json else print(nm)
         else:
             _cmd_panel(db, server_mgr, ["set-name"] + rest, as_json)
@@ -3418,12 +3475,14 @@ def _dispatch(raw: list[str], db: Any, mc_api: Any, runtime_mgr: Any, server_mgr
         hint = f" Did you mean: {', '.join(close)}?" if close else ""
         raise SystemExit(f"Unknown command '{cmd}'.{hint} Run `{PROG} help` or `{PROG} search {cmd}`.")
 
-    if os.environ.get("CRAFTY_NEKO_URL") and os.environ.get("CRAFTY_NEKO_TOKEN"):
+    if (os.environ.get("SANOURAH_URL") or os.environ.get("CRAFTY_NEKO_URL")) and (
+        os.environ.get("SANOURAH_TOKEN") or os.environ.get("CRAFTY_NEKO_TOKEN")
+    ):
         if not target:
             raise SystemExit(f"Usage: {PROG} {cmd} <server>")
-        base_url = os.environ["CRAFTY_NEKO_URL"].rstrip("/")
+        base_url = (os.environ.get("SANOURAH_URL") or os.environ["CRAFTY_NEKO_URL"]).rstrip("/")
         sid = target
-        tok = os.environ["CRAFTY_NEKO_TOKEN"]
+        tok = os.environ.get("SANOURAH_TOKEN") or os.environ["CRAFTY_NEKO_TOKEN"]
     else:
         srv, base_url = _resolve_server(db, target)
         sid = srv["id"]

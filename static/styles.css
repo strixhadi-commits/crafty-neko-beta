@@ -16,8 +16,13 @@ html[data-theme="dark"] {
   --primary-text: #032217;
   --link: #34d399;
   --warn: #f59e0b;
-  --danger: #ef4444;
+  --danger: #f87171;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 html[data-theme="light"] {
@@ -32,11 +37,11 @@ html[data-theme="light"] {
   --border: #cbd5e1;
   --text: #0f172a;
   --muted: #475569;
-  --primary: #059669;
-  --primary-2: #047857;
+  --primary: #047857;
+  --primary-2: #065f46;
   --primary-text: #ffffff;
   --link: #047857;
-  --warn: #d97706;
+  --warn: #b45309;
   --danger: #dc2626;
 }
 
@@ -527,10 +532,8 @@ label { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; fo
 .modal-card.wide { max-width: 860px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 
-.sw-picker.six { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
-.sw-picker.seven { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+.sw-picker,
 .sw-picker.eight { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
-.sw-picker.nine { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
 .ver-pill.beta { background: rgba(245, 158, 11, 0.2); border: 1px solid rgba(245, 158, 11, 0.45); color: var(--warn); padding: 1px 7px; border-radius: 999px; font-size: 0.72rem; vertical-align: middle; }
 .alog-match { cursor: pointer; transition: border-color 0.14s; }
 .alog-match:hover { border-color: var(--primary); }
@@ -830,8 +833,8 @@ html[data-cat="full"] .chip {
   .main-area { padding: 18px 14px; }
   .split-panel, .player-action-row, .two-col, .perm-grid-row, .docs-grid { grid-template-columns: 1fr; }
   .docs-cmd-row { flex-direction: column; align-items: flex-start; }
-  .sw-picker.six, .sw-picker.seven, .sw-picker.eight, .sw-picker.nine { grid-template-columns: repeat(2, 1fr); }
-  .detail-top, .search-row, .console-bar { flex-wrap: wrap; }
+  .sw-picker, .sw-picker.eight { grid-template-columns: repeat(2, 1fr); }
+  .search-row { flex-wrap: wrap; }
 }
 
 .chip.active {
@@ -863,22 +866,46 @@ html[data-cat="full"] .chip {
 
 .game-picker-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
 }
 
 .game-choice-card {
   width: 100%;
-  padding: 20px 14px;
+  padding: 14px;
   color: var(--text);
   font-family: inherit;
-  font-size: 1rem;
+  font-size: 0.94rem;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .game-choice-card strong {
-  font-size: 1.08rem;
-  margin-bottom: 4px;
+  font-size: 1.02rem;
+}
+
+.game-choice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.game-choice-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.cat-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
 }
 
 @media (max-width: 560px) {

@@ -389,7 +389,7 @@ class BoreManager:
                 "proc": proc,
                 "address": "",
                 "started_at": time.time(),
-                "logs": deque([f"[Crafty Neko] {start_msg}"], maxlen=100),
+                "logs": deque([f"[Sanourah] {start_msg}"], maxlen=100),
             }
         self._save_ports()
         self._emit(port, start_msg)
@@ -409,15 +409,20 @@ class BoreManager:
             for line in proc.stdout:
                 self._append_log(port, line)
         except Exception as exc:
-            self._append_log(port, f"[Crafty Neko] bore reader error: {exc}")
+            self._append_log(port, f"[Sanourah] bore reader error: {exc}")
         finally:
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:
+                pass
             rc = proc.wait()
             with self._lock:
                 cur = self._tunnels.get(port)
                 if cur and cur["proc"] is proc:
                     cur["proc"] = None
                     cur["address"] = ""
-                    cur["logs"].append(f"[Crafty Neko] bore ({port}) exited (code {rc}).")
+                    cur["logs"].append(f"[Sanourah] bore ({port}) exited (code {rc}).")
             self._emit(port, f"bore ({port}) exited (code {rc}).")
 
     def stop(self, local_port: int | None = None, persist: bool = True) -> dict[str, Any]:
@@ -435,6 +440,10 @@ class BoreManager:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    try:
+                        proc.wait(timeout=3)
+                    except Exception:
+                        pass
         with self._lock:
             for p, stopped_proc in targets:
                 cur = self._tunnels.get(p)
@@ -685,7 +694,7 @@ class TunnelManager:
                         pass
                 with self._lock:
                     self._claim_url = ""
-                self._append_log("[Crafty Neko] playit.gg agent claimed! Add a Minecraft tunnel on playit.gg and paste its address above.")
+                self._append_log("[Sanourah] playit.gg agent claimed! Add a server tunnel on playit.gg and paste its address above.")
 
     def _read_proc(self, proc: subprocess.Popen[str], label: str) -> None:
         try:
@@ -693,14 +702,19 @@ class TunnelManager:
             for line in proc.stdout:
                 self._append_log(line)
         except Exception as exc:
-            self._append_log(f"[Crafty Neko] {label} reader error: {exc}")
+            self._append_log(f"[Sanourah] {label} reader error: {exc}")
         finally:
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:
+                pass
             rc = proc.wait()
             with self._lock:
                 if self._daemon is proc:
                     self._daemon = None
                     self._started_at = None
-            self._append_log(f"[Crafty Neko] playitd exited (code {rc}).")
+            self._append_log(f"[Sanourah] playitd exited (code {rc}).")
 
     def stop(self, persist: bool = True) -> dict[str, Any]:
         if persist:
@@ -715,13 +729,21 @@ class TunnelManager:
                 setup_proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 setup_proc.kill()
+                try:
+                    setup_proc.wait(timeout=3)
+                except Exception:
+                    pass
         if daemon and daemon.poll() is None:
-            self._append_log("[Crafty Neko] Stopping playit.gg daemon...")
+            self._append_log("[Sanourah] Stopping playit.gg daemon...")
             daemon.terminate()
             try:
                 daemon.wait(timeout=8)
             except subprocess.TimeoutExpired:
                 daemon.kill()
+                try:
+                    daemon.wait(timeout=3)
+                except Exception:
+                    pass
         with self._lock:
             self._daemon = None
             self._started_at = None
@@ -737,7 +759,7 @@ class TunnelManager:
     def reset_secret(self) -> dict[str, Any]:
         self.stop()
         SECRET_PATH.unlink(missing_ok=True)
-        self._append_log("[Crafty Neko] Cleared saved playit.gg secret. Click Start Tunnel to claim again.")
+        self._append_log("[Sanourah] Cleared saved playit.gg secret. Click Start Tunnel to claim again.")
         return self.get_status()
 
     def set_public_address(self, address: str) -> str:

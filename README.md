@@ -1,41 +1,45 @@
-# Crafty Neko
+# Sanourah
 
-Fast, self-contained, portable Minecraft server management panel written in **Python 3** (zero third-party dependencies — standard library + SQLite) with a responsive vanilla **HTML / CSS / JS** frontend and a built-in **Docs** tab.
+Fast, self-contained, portable multi-game server management panel written in **Python 3** (standard library + SQLite) with a responsive vanilla **HTML / CSS / JS** frontend and a built-in **Docs** tab.
 
 ## Highlights
-- **6 Server Engines + One-Click Importers**: Paper, Purpur, Fabric, NeoForge, Forge, and Vanilla — plus **Modrinth**, **CurseForge**, and **Archive/URL** modpack imports, and in-place software/version upgrades.
-- **World Manager (Apex / Aternos Style)**: List worlds, upload zipped singleplayer worlds (auto-detects nested `level.dat`), switch active `level-name`, download world ZIPs, and selectively reset **Overworld**, **Nether**, or **End** dimensions.
-- **Custom Task Scheduler (Crafty / Pterodactyl Style)**: Interval or daily `HH:MM` tasks for console announcements/commands, scheduled restarts, backups, starts, and stops — plus boot **Auto-Start** and dashboard **Start All / Stop All** bulk controls.
-- **Discord, Slack & Custom Alert Webhooks**: Non-blocking rich embed notifications for server start, stop, crash, player join/leave, and backups.
-- **Visual MOTD Designer & Quick Config Bar**: Live 2-line Minecraft server-list MOTD preview with `§` color/format swatches, plus 1-click access to `bukkit.yml`, `spigot.yml`, `paper-global.yml`, `purpur.yml`, and `eula.txt`.
-- **Smart Addons & File Manager**: Automatic Modrinth required-dependency installation, SHA-1 batch mod/plugin update checker & 1-click updater, plus File Manager **Zip** / **Unzip**.
-- **Live Telemetry, Crash Reports & mclo.gs**: ANSI-colorized SSE console with Tab autocomplete, 1-click **mclo.gs** log sharing (auto-redacts IPs), crash-report viewer + **AI Sysadmin Helper** (inspects host specs, configs, mods, and client-only mod mistakes), per-server SVG CPU/RAM/player history charts, and a `/api/metrics` **Prometheus / OpenMetrics** endpoint.
-- **Security & RBAC**: PBKDF2-SHA256 passwords, **RFC 6238 TOTP Two-Factor Authentication (2FA)**, login rate limiting, Origin CSRF checks, session token versioning, custom roles, and full per-actor audit logs.
-- **Cross-Platform & Built-in Tunnels**: Runs natively on Linux VMs (`./install.sh`, `./start.sh`) and Windows (`start.bat` / `python app.py`) with automatic portable Adoptium Java (8, 17, 21, 25), `bore.pub`, `playit.gg`, and ZeroTier monitoring.
+- **8 Supported Game Engines + Modpack Importers**:
+  - **Minecraft** (Paper, Purpur, Fabric, NeoForge, Forge, Vanilla, Velocity Proxy, Bedrock Dedicated) + Modrinth, CurseForge, and `.mrpack`/`.zip`/URL modpack importers.
+  - **Palworld** (Steam AppID `2394010` via portable `DepotDownloader`, REST API console & player tracking, manual updates).
+  - **Factorio** (Official headless Linux tarball, `server-settings.json`, RCON, Factorio Mod Portal browser).
+  - **Terraria** (Official Dedicated Server & TShock with `serverconfig.txt`).
+  - **Rust** (Steam AppID `258550` via `DepotDownloader`, WebRCON console, Oxide/uMod/Carbon mods, A2S_INFO queries).
+  - **Hytale** (Java 25 + `hytale-downloader`, OAuth2 `/auth login device` helper, UDP `5520` QUIC).
+  - **Counter-Strike 2** (Steam AppID `730` via `DepotDownloader`, Source RCON & A2S_INFO, GSLT token & disk/lib preflight).
+  - **Stardew Valley** (Requires Docker `JunimoServer` or `xvfb-run` + Steam + SMAPI — detected honestly via preflight checks).
+- **Linux cgroups v2 Resource Limits & Server Templates**: Per-server CPU Quota (`%`) and Memory Limit (`MB`) via `systemd-run --user --scope` (when available on the host), plus reusable **Server Templates** (`Save as Template` / `Create from Template`).
+- **Scheduled Whole-App & Per-Server Backups + Offsite Sync**: S3 / Cloudflare R2 / WebDAV / SFTP / Local NAS / rclone offsite sync with automatic `pre-restore-*` safety snapshots.
+- **World Manager, Scheduler & Webhooks**: World switcher, nested `level.dat` upload, dimension reset, interval/`HH:MM` tasks, Discord/Slack/custom webhooks, visual MOTD designer, and Prometheus `/api/metrics`.
+- **Security & RBAC**: PBKDF2-SHA256 passwords, RFC 6238 TOTP 2FA, login rate limiting, Origin CSRF checks, session token revocation, custom roles, non-admin protected-file denylist, and full audit logs.
 
 ## Portable Install on Linux
 
 ```bash
-tar -xzf crafty-neko-portable.tar.gz
-cd crafty-neko
+tar -xzf sanourah-portable.tar.gz
+cd sanourah
 ./install.sh
 ```
 
 Options:
-- `./install.sh --dir /opt/crafty-neko --system` — install system-wide under `/opt/crafty-neko` with a root systemd service (`crafty-neko.service`)
-- `./install.sh --port 8090` — run Crafty Neko on custom port `8090`
-- `./install.sh --with-java 21,25` — pre-download Adoptium Java JREs (8, 17, 21, 25 on `x86_64` and `aarch64`)
-- `./uninstall.sh` — remove systemd unit and `crafty-neko` / `mc` CLI symlinks while keeping server worlds and backups
+- `./install.sh --dir /opt/sanourah --system` — install system-wide with a systemd service
+- `./install.sh --port 8090` — run Sanourah on custom port `8090`
+- `./install.sh --with-java 21,25` — pre-download Adoptium Java JREs (`8, 17, 21, 25`)
+- `./uninstall.sh` — remove systemd unit and `sanourah` / `crafty-neko` / `mc` CLI symlinks while keeping server worlds and backups
 
 ## Quick Start on Windows
 
 ```powershell
-tar -xzf crafty-neko-portable.tar.gz
-cd crafty-neko
+tar -xzf sanourah-portable.tar.gz
+cd sanourah
 .\start.bat
 ```
 
-Then open `http://127.0.0.1:8080` (press `Ctrl+K` anywhere for the quick Command Palette).
+Then open `http://127.0.0.1:8080` (Stable) or `http://127.0.0.1:8081` (Beta) — press `Ctrl+K` anywhere for the quick Command Palette.
 
 ## Monitoring & External Control
 
@@ -44,23 +48,23 @@ Then open `http://127.0.0.1:8080` (press `Ctrl+K` anywhere for the quick Command
    curl "http://<PANEL_HOST>:8080/api/metrics?token=<METRICS_TOKEN>"
    ```
    (Token available in **Settings → Prometheus Monitoring**.)
-2. **Full Linux CLI (`crafty-neko` / `mc`)** (see [COMMANDS.md](COMMANDS.md), click **Docs** in the web panel, or run `crafty-neko manual`):
+2. **Full Linux CLI (`sanourah` / `sanourah-beta` / `crafty-neko` / `mc`)** (see [COMMANDS.md](COMMANDS.md), click **Docs** in the web panel, or run `sanourah manual`):
    ```bash
-   crafty-neko shell                  # Interactive terminal shell + quick menu
-   crafty-neko help                   # Overview & command groups
-   crafty-neko manual                 # Complete reference manual
-   crafty-neko list                   # List servers & live state
-   crafty-neko create                 # Guided server installer
-   crafty-neko start                  # Start server (auto-picks if 1 server exists)
-   crafty-neko attach                 # Live interactive console (/detach to exit)
-   crafty-neko theme cyber            # Switch web theme live
-   crafty-neko stats                  # Host CPU/RAM/disk, players & IPs
-   crafty-neko doctor                 # Health & diagnostics check
-   crafty-neko ai diagnose            # Offline crash/log/mod diagnostics
-   crafty-neko service status         # Check systemd panel service status
-   crafty-neko completion install     # Enable bash tab completion
+   sanourah shell                  # Interactive terminal shell + quick menu
+   sanourah help                   # Overview & command groups
+   sanourah manual                 # Complete reference manual
+   sanourah list                   # List servers & live state
+   sanourah create                 # Guided server installer
+   sanourah start                  # Start server (auto-picks if 1 server exists)
+   sanourah attach                 # Live interactive console (/detach to exit)
+   sanourah theme cyber            # Switch web theme live
+   sanourah stats                  # Host CPU/RAM/disk, players & IPs
+   sanourah doctor                 # Health & diagnostics check
+   sanourah ai diagnose            # Offline crash/log/mod diagnostics
+   sanourah service status         # Check systemd panel service status
+   sanourah completion install     # Enable bash tab completion
    ```
 3. **External Action Webhooks** (found in **Server → Settings → External Shortcuts**):
    ```bash
-   curl -X POST "http://<PANEL_HOST>:8080/api/hooks/<SERVER_ID>/restart?token=<ACTION_TOKEN>"
+   curl -X POST -H "X-Sanourah-Token: <ACTION_TOKEN>" "http://<PANEL_HOST>:8080/api/hooks/<SERVER_ID>/restart"
    ```

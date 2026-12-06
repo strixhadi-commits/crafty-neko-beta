@@ -1,4 +1,4 @@
-"""Local NAS & Offsite cloud backup syncing for Crafty Neko (Mounted NAS, SFTP/SSH, WebDAV, S3/R2/B2, rclone)."""
+"""Local NAS & Offsite cloud backup syncing for Sanourah (Mounted NAS, SFTP/SSH, WebDAV, S3/R2/B2, rclone)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,7 @@ from typing import Any
 
 import db
 import runtime_mgr
+import version
 import webhooks
 
 ALLOWED_PROVIDERS = ("none", "local_dir", "sftp", "webdav", "s3", "rclone")
@@ -27,21 +29,14 @@ _RCLONE_REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}:[A-Za-z0-9._/\
 _SFTP_HOST_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]{1,253}$")
 _SFTP_USER_RE = re.compile(r"^[A-Za-z0-9._@-]{1,64}$")
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-_CLOUD_UPLOAD_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="crafty-cloud")
+_CLOUD_UPLOAD_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="sanourah-cloud")
+_PENDING_LOCK = threading.Lock()
+_PENDING_UPLOADS = 0
+_MAX_PENDING_UPLOADS = 16
 
 
 def _url_origin_key(url: str) -> tuple[str, str, int]:
-    clean = (url or "").strip()
-    if not clean:
-        return ("", "", 0)
-    p = urllib.parse.urlparse(clean)
-    scheme = (p.scheme or "").lower()
-    host = (p.hostname or "").lower().rstrip(".")
-    try:
-        port = p.port or (443 if scheme == "https" else 80)
-    except ValueError:
-        port = 0
-    return (scheme, host, port)
+    return runtime_mgr._url_origin_tuple(url)
 
 
 def _validate_rclone_remote(remote: str) -> str:
@@ -50,7 +45,7 @@ def _validate_rclone_remote(remote: str) -> str:
         return ""
     if clean.startswith("-") or not _RCLONE_REMOTE_RE.fullmatch(clean):
         raise ValueError(
-            "Invalid rclone remote. Expected '<remote_name>:<subpath>' (e.g. gdrive:crafty-neko-backups)."
+            "Invalid rclone remote. Expected '<remote_name>:<subpath>' (e.g. gdrive:sanourah-backups)."
         )
     _, subpath = clean.split(":", 1)
     parts = [seg for seg in subpath.split("/") if seg]
@@ -65,11 +60,7 @@ def _clean_err_snippet(text: str, limit: int = 160) -> str:
 
 
 def _mask(val: str) -> str:
-    if not val:
-        return ""
-    if len(val) <= 4:
-        return "*" * len(val)
-    return f"{'*' * (len(val) - 4)}{val[-4:]}"
+    return version.mask_secret(val)
 
 
 def _validate_local_nas_dir(raw_path: str, require_exists: bool = False) -> Path:
@@ -77,7 +68,7 @@ def _validate_local_nas_dir(raw_path: str, require_exists: bool = False) -> Path
     if not clean or any(c in clean for c in ("\r", "\n", "\x00")):
         raise ValueError("NAS folder path is required.")
     if not os.path.isabs(clean):
-        raise ValueError("NAS folder path must be an absolute path (e.g. /mnt/nas/crafty-backups).")
+        raise ValueError("NAS folder path must be an absolute path (e.g. /mnt/nas/sanourah-backups).")
     raw_p = Path(clean)
     # Reject symlinks anywhere along the configured path
     for cand in [raw_p, *raw_p.parents]:
@@ -132,25 +123,22 @@ def _validate_sftp_key_path(raw_path: str) -> Path | None:
     allowed_roots = ((Path.home() / ".ssh").resolve(), db.DATA_DIR.resolve())
     resolved = expanded.resolve(strict=False)
     if not any(resolved == r or str(resolved).startswith(str(r) + os.sep) for r in allowed_roots):
-        raise ValueError("SFTP SSH key must be located inside ~/.ssh/ or Crafty Neko data/.")
-    if expanded.is_symlink():
-        if not any(resolved == r or str(resolved).startswith(str(r) + os.sep) for r in allowed_roots):
-            raise ValueError("SFTP SSH key symlink points outside allowed directories.")
+        raise ValueError("SFTP SSH key must be located inside ~/.ssh/ or Sanourah data/.")
     if not resolved.is_file():
         raise ValueError(f"SFTP SSH key file not found: {resolved}")
     return resolved
 
 
 def _normalize_sftp_remote_dir(raw_dir: str) -> str:
-    clean = (raw_dir or "").strip() or "crafty-neko-backups"
-    if any(c in clean for c in ("\r", "\n", "\x00", '"', "\\")):
+    clean = (raw_dir or "").strip() or "sanourah-backups"
+    if any(c in clean for c in ("\r", "\n", "\x00", '"', "\\", "*", "?")):
         raise ValueError("Invalid characters in SFTP remote directory.")
     is_abs = clean.startswith("/")
     parts = [p for p in clean.split("/") if p and p != "."]
     if any(p == ".." for p in parts):
         raise ValueError("SFTP remote directory cannot contain '..'.")
     if not parts:
-        return "/" if is_abs else "crafty-neko-backups"
+        return "/" if is_abs else "sanourah-backups"
     joined = "/".join(parts)
     return f"/{joined}" if is_abs else joined
 
@@ -186,7 +174,7 @@ def _run_sftp_batch(cfg: dict[str, Any], batch_lines: list[str], timeout: int = 
         raise ValueError("SFTP port must be between 1 and 65535.")
     key_path = _validate_sftp_key_path(key_raw) if key_raw else None
 
-    with tempfile.TemporaryDirectory(prefix="crafty-sftp-") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="sanourah-sftp-") as tmpdir:
         os.chmod(tmpdir, 0o700)
         batch_file = Path(tmpdir) / "batch.txt"
         batch_file.write_text("\n".join(batch_lines) + "\n", encoding="utf-8")
@@ -285,44 +273,45 @@ def get_config(mask_secrets: bool = True) -> dict[str, Any]:
 
 
 def save_config(payload: dict[str, Any]) -> dict[str, Any]:
+    pending: dict[str, str] = {}
     if "provider" in payload:
         prov = str(payload["provider"] or "none").strip().lower()
         if prov not in ALLOWED_PROVIDERS:
             raise ValueError(f"Unsupported backup sync provider '{prov}'.")
-        db.set_setting("cloud_backup_provider", prov)
+        pending["cloud_backup_provider"] = prov
 
     if "auto_sync" in payload:
-        db.set_setting("cloud_backup_auto_sync", "1" if payload["auto_sync"] else "0")
+        pending["cloud_backup_auto_sync"] = "1" if payload["auto_sync"] else "0"
 
     if "keep_count" in payload:
         kc = int(payload["keep_count"] or 0)
         if kc < 0 or kc > 100:
             raise ValueError("Remote NAS retention count must be between 0 and 100.")
-        db.set_setting("cloud_keep_count", str(kc))
+        pending["cloud_keep_count"] = str(kc)
 
     if "global_backup_enabled" in payload:
-        db.set_setting("global_backup_enabled", "1" if payload["global_backup_enabled"] else "0")
+        pending["global_backup_enabled"] = "1" if payload["global_backup_enabled"] else "0"
 
     if "global_backup_interval_hours" in payload:
         ih = int(payload["global_backup_interval_hours"] or 24)
         if ih < 1 or ih > 168:
             raise ValueError("Whole-app backup interval must be between 1 and 168 hours.")
-        db.set_setting("global_backup_interval_hours", str(ih))
+        pending["global_backup_interval_hours"] = str(ih)
 
     if "global_backup_keep_count" in payload:
         gk = int(payload["global_backup_keep_count"] or 3)
         if gk < 1 or gk > 50:
             raise ValueError("Whole-app keep backups count must be between 1 and 50.")
-        db.set_setting("global_backup_keep_count", str(gk))
+        pending["global_backup_keep_count"] = str(gk)
 
     if "global_backup_only_online" in payload:
-        db.set_setting("global_backup_only_online", "1" if payload["global_backup_only_online"] else "0")
+        pending["global_backup_only_online"] = "1" if payload["global_backup_only_online"] else "0"
 
     if "local_path" in payload:
         lp = str(payload["local_path"] or "").strip()
         if lp:
             lp = str(_validate_local_nas_dir(lp, require_exists=False))
-        db.set_setting("cloud_local_path", lp)
+        pending["cloud_local_path"] = lp
 
     old_sftp_host = db.get_setting("cloud_sftp_host", "")
     old_sftp_user = db.get_setting("cloud_sftp_user", "")
@@ -332,44 +321,43 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
         shost = str(payload["sftp_host"] or "").strip()
         if shost and (shost.startswith("-") or not _SFTP_HOST_RE.fullmatch(shost)):
             raise ValueError("Invalid SFTP host or IP address.")
-        db.set_setting("cloud_sftp_host", shost)
+        pending["cloud_sftp_host"] = shost
         new_sftp_host = shost
 
     if "sftp_port" in payload:
         sport = int(payload["sftp_port"] or 22)
         if sport < 1 or sport > 65535:
             raise ValueError("SFTP port must be between 1 and 65535.")
-        db.set_setting("cloud_sftp_port", str(sport))
+        pending["cloud_sftp_port"] = str(sport)
 
     if "sftp_user" in payload:
         suser = str(payload["sftp_user"] or "").strip()
         if suser and (suser.startswith("-") or not _SFTP_USER_RE.fullmatch(suser)):
             raise ValueError("Invalid SFTP username.")
-        db.set_setting("cloud_sftp_user", suser)
+        pending["cloud_sftp_user"] = suser
         new_sftp_user = suser
 
     if "sftp_remote_dir" in payload:
-        sdir = _normalize_sftp_remote_dir(str(payload["sftp_remote_dir"] or ""))
-        db.set_setting("cloud_sftp_remote_dir", sdir)
+        pending["cloud_sftp_remote_dir"] = _normalize_sftp_remote_dir(str(payload["sftp_remote_dir"] or ""))
 
     if "sftp_key_path" in payload:
         skp = str(payload["sftp_key_path"] or "").strip()
         if skp:
             skp = str(_validate_sftp_key_path(skp))
-        db.set_setting("cloud_sftp_key_path", skp)
+        pending["cloud_sftp_key_path"] = skp
 
-    new_sftp_pass = str(payload.get("sftp_pass") or "").strip()
+    new_sftp_pass = str(payload.get("sftp_pass") or "")
     if payload.get("sftp_clear_pass"):
-        db.set_setting("cloud_sftp_pass", "")
+        pending["cloud_sftp_pass"] = ""
     elif new_sftp_pass:
         if any(c in new_sftp_pass for c in ("\r", "\n", "\x00")):
             raise ValueError("Invalid characters in SFTP password.")
-        db.set_setting("cloud_sftp_pass", new_sftp_pass)
+        pending["cloud_sftp_pass"] = new_sftp_pass
     elif (
         ("sftp_host" in payload and old_sftp_host and new_sftp_host.lower() != old_sftp_host.lower())
         or ("sftp_user" in payload and old_sftp_user and new_sftp_user != old_sftp_user)
     ):
-        db.set_setting("cloud_sftp_pass", "")
+        pending["cloud_sftp_pass"] = ""
 
     old_s3_ep = db.get_setting("cloud_s3_endpoint", "")
     new_s3_ep = old_s3_ep
@@ -377,41 +365,40 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
         ep = str(payload["s3_endpoint"] or "").strip().rstrip("/")
         if ep:
             runtime_mgr.validate_http_url(ep, allow_private=True, resolve_dns=False)
-        db.set_setting("cloud_s3_endpoint", ep)
+        pending["cloud_s3_endpoint"] = ep
         new_s3_ep = ep
 
     if "s3_bucket" in payload:
         bucket = str(payload["s3_bucket"] or "").strip()
         if bucket and not _BUCKET_RE.fullmatch(bucket):
             raise ValueError("Invalid S3 bucket name.")
-        db.set_setting("cloud_s3_bucket", bucket)
+        pending["cloud_s3_bucket"] = bucket
 
     if "s3_region" in payload:
         reg = str(payload["s3_region"] or "auto").strip() or "auto"
         if not _REGION_RE.fullmatch(reg):
             raise ValueError("Invalid S3 region identifier.")
-        db.set_setting("cloud_s3_region", reg[:40])
+        pending["cloud_s3_region"] = reg[:40]
 
     if "s3_prefix" in payload:
         pref = str(payload["s3_prefix"] or "").strip().strip("/")
         if any(c in pref for c in ("\r", "\n", "\x00")) or ".." in pref.split("/"):
             raise ValueError("Invalid S3 key prefix.")
-        db.set_setting("cloud_s3_prefix", pref[:120])
+        pending["cloud_s3_prefix"] = pref[:120]
 
     if "s3_access_key" in payload:
         ak = str(payload["s3_access_key"] or "").strip()
         if any(c in ak for c in ("\r", "\n", "\x00")):
             raise ValueError("Invalid characters in S3 access key.")
-        db.set_setting("cloud_s3_access_key", ak)
+        pending["cloud_s3_access_key"] = ak
 
-    new_s3_secret = str(payload.get("s3_secret_key") or "").strip()
+    new_s3_secret = str(payload.get("s3_secret_key") or "")
     if payload.get("s3_clear_secret"):
-        db.set_setting("cloud_s3_secret_key", "")
+        pending["cloud_s3_secret_key"] = ""
     elif new_s3_secret:
-        db.set_setting("cloud_s3_secret_key", new_s3_secret)
+        pending["cloud_s3_secret_key"] = new_s3_secret
     elif "s3_endpoint" in payload and old_s3_ep and _url_origin_key(new_s3_ep) != _url_origin_key(old_s3_ep):
-        # Prevent exfiltrating stored S3 secret key when switching to a different endpoint host
-        db.set_setting("cloud_s3_secret_key", "")
+        pending["cloud_s3_secret_key"] = ""
 
     old_wd_url = db.get_setting("cloud_webdav_url", "")
     new_wd_url = old_wd_url
@@ -419,28 +406,28 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
         wurl = str(payload["webdav_url"] or "").strip().rstrip("/")
         if wurl:
             runtime_mgr.validate_http_url(wurl, allow_private=True, resolve_dns=False)
-        db.set_setting("cloud_webdav_url", wurl)
+        pending["cloud_webdav_url"] = wurl
         new_wd_url = wurl
 
     if "webdav_user" in payload:
         wu = str(payload["webdav_user"] or "").strip()
         if any(c in wu for c in ("\r", "\n", "\x00")):
             raise ValueError("Invalid characters in WebDAV username.")
-        db.set_setting("cloud_webdav_user", wu)
+        pending["cloud_webdav_user"] = wu
 
-    new_wd_pass = str(payload.get("webdav_pass") or "").strip()
+    new_wd_pass = str(payload.get("webdav_pass") or "")
     if payload.get("webdav_clear_pass"):
-        db.set_setting("cloud_webdav_pass", "")
+        pending["cloud_webdav_pass"] = ""
     elif new_wd_pass:
-        db.set_setting("cloud_webdav_pass", new_wd_pass)
+        pending["cloud_webdav_pass"] = new_wd_pass
     elif "webdav_url" in payload and old_wd_url and _url_origin_key(new_wd_url) != _url_origin_key(old_wd_url):
-        # Prevent exfiltrating stored WebDAV password when switching to a different host
-        db.set_setting("cloud_webdav_pass", "")
+        pending["cloud_webdav_pass"] = ""
 
     if "rclone_remote" in payload:
-        remote = _validate_rclone_remote(str(payload["rclone_remote"] or ""))
-        db.set_setting("cloud_rclone_remote", remote)
+        pending["cloud_rclone_remote"] = _validate_rclone_remote(str(payload["rclone_remote"] or ""))
 
+    for k, v in pending.items():
+        db.set_setting(k, v)
     return get_config(mask_secrets=True)
 
 
@@ -537,7 +524,7 @@ def _s3_request(
             "x-amz-date": amz_date,
             "x-amz-content-sha256": payload_hash,
             "Authorization": auth_header,
-            "User-Agent": "CraftyNeko-CloudBackup/1.09",
+            "User-Agent": f"Sanourah-CloudBackup/{version.VERSION}",
         }
         if file_path is not None:
             size = file_path.stat().st_size
@@ -580,7 +567,7 @@ def _webdav_request(
     if parsed.query:
         target_path += "?" + parsed.query
     try:
-        req_headers = {"User-Agent": "CraftyNeko-CloudBackup/1.09"}
+        req_headers = {"User-Agent": f"Sanourah-CloudBackup/{version.VERSION}"}
         if user or password:
             token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
             req_headers["Authorization"] = f"Basic {token}"
@@ -684,7 +671,7 @@ def _effective_config(override: dict[str, Any] | None = None) -> dict[str, Any]:
 
 def _local_dir_test(cfg: dict[str, Any]) -> dict[str, Any]:
     dest_root = _validate_local_nas_dir(cfg.get("local_path", ""), require_exists=True)
-    probe = dest_root / f".crafty-neko-probe-{os.getpid()}.tmp"
+    probe = dest_root / f".sanourah-probe-{os.getpid()}.tmp"
     try:
         probe.write_bytes(b"ok")
         probe.unlink(missing_ok=True)
@@ -900,7 +887,14 @@ def upload_backup(server_id: str, file_path: Path, actor: str = "panel") -> dict
 
 
 def upload_backup_async(server_id: str, file_path: Path, actor: str = "panel") -> None:
+    global _PENDING_UPLOADS
+    with _PENDING_LOCK:
+        if _PENDING_UPLOADS >= _MAX_PENDING_UPLOADS:
+            return
+        _PENDING_UPLOADS += 1
+
     def _worker() -> None:
+        global _PENDING_UPLOADS
         try:
             upload_backup(server_id, file_path, actor=actor)
         except Exception as exc:
@@ -912,8 +906,12 @@ def upload_backup_async(server_id: str, file_path: Path, actor: str = "panel") -
                 srv["name"] if srv else server_id,
                 f"Offsite cloud backup sync failed for `{file_path.name}`: {exc}",
             )
+        finally:
+            with _PENDING_LOCK:
+                _PENDING_UPLOADS = max(0, _PENDING_UPLOADS - 1)
 
     try:
         _CLOUD_UPLOAD_POOL.submit(_worker)
     except RuntimeError:
-        pass
+        with _PENDING_LOCK:
+            _PENDING_UPLOADS = max(0, _PENDING_UPLOADS - 1)

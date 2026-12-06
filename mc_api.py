@@ -16,8 +16,9 @@ import urllib.request
 from typing import Any
 
 import runtime_mgr
+import version
 
-USER_AGENT = "CraftyNeko/1.09 (+https://localhost)"
+USER_AGENT = version.USER_AGENT
 CACHE_TTL_SECONDS = 600
 CURSEFORGE_API_BASE = "https://api.curseforge.com/v1"
 CURSEFORGE_MC_GAME_ID = 432
@@ -779,44 +780,6 @@ def get_modrinth_project_versions(
     return out
 
 
-def search_modrinth(
-    query: str,
-    software: str,
-    mc_version: str,
-    limit: int = 20,
-    offset: int = 0,
-    sort: str = "downloads",
-    category: str = "",
-    environment: str = "",
-) -> list[dict[str, Any]]:
-    """Search Modrinth scoped to a server's software & version."""
-    sw = software.lower().strip()
-    if sw in ("fabric", "neoforge", "forge"):
-        ptype = "mod"
-        loaders = [sw]
-    elif sw in ("paper", "purpur"):
-        ptype = "plugin"
-        loaders = ["purpur", "paper", "spigot", "bukkit"] if sw == "purpur" else ["paper", "spigot", "bukkit"]
-    elif sw == "velocity":
-        ptype = "plugin"
-        loaders = ["velocity"]
-    else:
-        return []
-    cats = [category] if category.strip() else []
-    res = search_modrinth_catalog(
-        query=query,
-        project_type=ptype,
-        mc_version="" if sw == "velocity" else mc_version,
-        loaders=loaders,
-        categories=cats,
-        environment=environment,
-        sort=sort,
-        limit=limit,
-        offset=offset,
-    )
-    return res["hits"]
-
-
 def get_modrinth_download_with_deps(
     project_id: str,
     software: str,
@@ -862,20 +825,6 @@ def get_modrinth_download_with_deps(
         if d.get("dependency_type") == "required" and d.get("project_id")
     ]
     return chosen["url"], chosen["filename"], chosen["size"], req_deps
-
-
-def get_modrinth_download(
-    project_id: str,
-    software: str,
-    mc_version: str,
-    version_id: str = "",
-    project_type: str = "",
-) -> tuple[str, str, int]:
-    """Return (download_url, filename, size_bytes) for Modrinth project download."""
-    url, fn, sz, _ = get_modrinth_download_with_deps(
-        project_id, software, mc_version, version_id=version_id, project_type=project_type
-    )
-    return url, fn, sz
 
 
 def check_modrinth_hash_updates(
@@ -984,27 +933,6 @@ def upload_to_mclogs(content: str) -> dict[str, Any]:
     if not data.get("success") or not data.get("url"):
         raise RuntimeError(data.get("error") or "mclo.gs did not return a share link.")
     return {"id": data.get("id", ""), "url": data["url"], "raw": data.get("raw", "")}
-
-
-def search_modrinth_modpacks(
-    query: str = "",
-    loader: str = "",
-    mc_version: str = "",
-    limit: int = 20,
-    offset: int = 0,
-    sort: str = "downloads",
-) -> list[dict[str, Any]]:
-    loaders = [loader] if loader.strip() else []
-    res = search_modrinth_catalog(
-        query=query,
-        project_type="modpack",
-        mc_version=mc_version,
-        loaders=loaders,
-        sort=sort,
-        limit=limit,
-        offset=offset,
-    )
-    return res["hits"]
 
 
 def get_modrinth_pack_versions(project_id: str) -> list[dict[str, Any]]:
@@ -1167,30 +1095,6 @@ def search_curseforge_catalog(
     pag = resp.get("pagination") or {}
     total = min(10000, int(pag.get("totalCount", len(results)) or len(results)))
     return {"hits": results, "total_hits": total, "offset": idx, "limit": lim}
-
-
-def search_curseforge(
-    api_key: str,
-    query: str = "",
-    class_id: int = 4471,
-    mc_version: str = "",
-    loader: str = "",
-    category_id: int = 0,
-    sort_field: int = 2,
-    limit: int = 20,
-    index: int = 0,
-) -> list[dict[str, Any]]:
-    return search_curseforge_catalog(
-        api_key=api_key,
-        query=query,
-        class_id=class_id,
-        mc_version=mc_version,
-        loader=loader,
-        category_id=category_id,
-        sort_field=sort_field,
-        limit=limit,
-        index=index,
-    )["hits"]
 
 
 def get_curseforge_files(

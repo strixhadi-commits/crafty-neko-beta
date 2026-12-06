@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Crafty Neko BETA — Game Server Hosting</title>
+  <title>Sanourah BETA — Game Server Hosting</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -29,7 +30,7 @@
           </svg>
         </div>
         <div>
-          <h1 style="margin:0;font-size:1.3rem"><span data-brand-name>Crafty Neko</span> <span class="ver-pill beta" data-ver-pill>v1.09 BETA</span></h1>
+          <h1 style="margin:0;font-size:1.3rem"><span data-brand-name>Sanourah</span> <span class="ver-pill beta" data-ver-pill>v1.19 BETA</span></h1>
           <p class="muted sm-text" style="margin:2px 0 0">Game Server &amp; Modpack Hosting</p>
         </div>
       </div>
@@ -59,7 +60,7 @@
   <!-- Mobile Topbar -->
   <div id="mobile-topbar" class="mobile-topbar hidden">
     <button id="mobile-menu-btn" type="button" class="btn ghost sm" aria-label="Toggle navigation">&#9776; Menu</button>
-    <div class="brand-name"><span data-brand-name>Crafty Neko</span> <span class="ver-pill beta" data-ver-pill>v1.09 BETA</span></div>
+    <div class="brand-name"><span data-brand-name>Sanourah</span> <span class="ver-pill beta" data-ver-pill>v1.19 BETA</span></div>
     <span id="mobile-cpu-pill" class="badge neutral">0%</span>
   </div>
   <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
@@ -88,8 +89,8 @@
               </svg>
             </div>
             <div>
-              <div class="brand-name"><span data-brand-name>Crafty Neko</span> <span class="ver-pill beta" data-ver-pill>v1.09 BETA</span></div>
-              <div class="brand-sub" id="beta-host-sub">v1.09 Beta &bull; Separate Port</div>
+              <div class="brand-name"><span data-brand-name>Sanourah</span> <span class="ver-pill beta" data-ver-pill>v1.19 BETA</span></div>
+              <div class="brand-sub" id="beta-host-sub">v1.19 Beta &bull; Separate Port</div>
             </div>
           </div>
           <button type="button" id="open-palette-btn" class="palette-trigger" title="Quick Command Palette (Ctrl+K)">
@@ -569,6 +570,7 @@
             </label>
             <button type="button" id="console-clear-btn" class="btn ghost xs">Clear</button>
             <button type="button" id="console-share-btn" class="btn ghost xs" title="Share active server log to mclo.gs (IPs auto-redacted)">Share mclo.gs</button>
+            <button type="button" id="hytale-auth-btn" class="btn warn xs hidden" title="Run /auth login device in Hytale server console">Hytale OAuth2 Login</button>
             <a id="console-download-btn" href="#" class="btn ghost xs">Download Log</a>
           </div>
           <div class="console-box" id="srv-console-output"></div>
@@ -833,31 +835,31 @@
               </div>
             </div>
             <div id="motd-swatches" class="motd-swatches">
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;0" style="background:#000000" title="Black (&amp;0)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;1" style="background:#0000aa" title="Dark Blue (&amp;1)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;2" style="background:#00aa00" title="Dark Green (&amp;2)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;3" style="background:#00aaaa" title="Dark Aqua (&amp;3)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;4" style="background:#aa0000" title="Dark Red (&amp;4)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;5" style="background:#aa00aa" title="Dark Purple (&amp;5)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;6" style="background:#ffaa00" title="Gold (&amp;6)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;7" style="background:#aaaaaa" title="Gray (&amp;7)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;8" style="background:#555555" title="Dark Gray (&amp;8)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;9" style="background:#5555ff" title="Blue (&amp;9)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;a" style="background:#55ff55" title="Green (&amp;a)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;b" style="background:#55ffff" title="Aqua (&amp;b)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;c" style="background:#ff5555" title="Red (&amp;c)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;d" style="background:#ff55ff" title="Light Purple (&amp;d)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;e" style="background:#ffff55" title="Yellow (&amp;e)"></button>
-              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;f" style="background:#ffffff" title="White (&amp;f)"></button>
-              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;l"><strong>B</strong></button>
-              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;o"><em>I</em></button>
-              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;n"><u>U</u></button>
-              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;m"><s>S</s></button>
-              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;r">Reset</button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;0" style="background:#000000" title="Black (&amp;0)" aria-label="Color Black"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;1" style="background:#0000aa" title="Dark Blue (&amp;1)" aria-label="Color Dark Blue"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;2" style="background:#00aa00" title="Dark Green (&amp;2)" aria-label="Color Dark Green"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;3" style="background:#00aaaa" title="Dark Aqua (&amp;3)" aria-label="Color Dark Aqua"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;4" style="background:#aa0000" title="Dark Red (&amp;4)" aria-label="Color Dark Red"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;5" style="background:#aa00aa" title="Dark Purple (&amp;5)" aria-label="Color Dark Purple"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;6" style="background:#ffaa00" title="Gold (&amp;6)" aria-label="Color Gold"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;7" style="background:#aaaaaa" title="Gray (&amp;7)" aria-label="Color Gray"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;8" style="background:#555555" title="Dark Gray (&amp;8)" aria-label="Color Dark Gray"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;9" style="background:#5555ff" title="Blue (&amp;9)" aria-label="Color Blue"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;a" style="background:#55ff55" title="Green (&amp;a)" aria-label="Color Green"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;b" style="background:#55ffff" title="Aqua (&amp;b)" aria-label="Color Aqua"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;c" style="background:#ff5555" title="Red (&amp;c)" aria-label="Color Red"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;d" style="background:#ff55ff" title="Light Purple (&amp;d)" aria-label="Color Light Purple"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;e" style="background:#ffff55" title="Yellow (&amp;e)" aria-label="Color Yellow"></button>
+              <button type="button" class="motd-sw" data-action="motd-insert" data-code="&amp;f" style="background:#ffffff" title="White (&amp;f)" aria-label="Color White"></button>
+              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;l" aria-label="Bold"><strong>B</strong></button>
+              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;o" aria-label="Italic"><em>I</em></button>
+              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;n" aria-label="Underline"><u>U</u></button>
+              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;m" aria-label="Strikethrough"><s>S</s></button>
+              <button type="button" class="btn ghost xs" data-action="motd-insert" data-code="&amp;r" aria-label="Reset formatting">Reset</button>
             </div>
             <div class="two-col" style="margin-top:8px">
               <label style="margin-bottom:0"><span>MOTD Line 1</span><input id="motd-line-1" type="text" placeholder="&amp;a&amp;lMy Survival Server &amp;7- 1.21" /></label>
-              <label style="margin-bottom:0"><span>MOTD Line 2</span><input id="motd-line-2" type="text" placeholder="&amp;bHosted on Crafty Neko!" /></label>
+              <label style="margin-bottom:0"><span>MOTD Line 2</span><input id="motd-line-2" type="text" placeholder="&amp;bHosted on Sanourah!" /></label>
             </div>
           </div>
 
@@ -1134,21 +1136,34 @@
                 </label>
                 <label><span id="cfg-jvm-args-label">Extra JVM Arguments</span><input id="cfg-jvm-args" type="text" placeholder="-XX:+UseZGC -XX:+ZGenerational" /></label>
               </div>
+              <div id="cfg-cgroups-wrap" style="margin-bottom:10px;padding:10px;border:1px solid var(--border);border-radius:9px;background:var(--input-bg)">
+                <div class="mini-row" style="margin-bottom:8px">
+                  <strong class="sm-text">Linux cgroups v2 Resource Limits</strong>
+                  <span id="cfg-cgroups-badge" class="badge neutral">Checking...</span>
+                </div>
+                <div class="two-col">
+                  <label style="margin-bottom:0"><span>CPU Quota % (0 = unlimited, e.g. 200 = 2 cores)</span><input id="cfg-cpu-quota" type="number" min="0" max="6400" step="25" value="0" /></label>
+                  <label style="margin-bottom:0"><span>Memory Hard Cap MB (0 = unlimited)</span><input id="cfg-mem-limit" type="number" min="0" max="262144" step="256" value="0" /></label>
+                </div>
+              </div>
               <div class="two-col">
                 <label><span>Idle Auto-Stop Minutes (0 = off)</span><input id="cfg-idle-stop" type="number" min="0" max="1440" value="0" /></label>
                 <label><span>Scheduled Auto-Restart Hours (0 = off)</span><input id="cfg-restart-hours" type="number" min="0" max="168" value="0" /></label>
               </div>
               <label class="check-row"><input id="cfg-auto-restart" type="checkbox" /><span>Auto-restart on crash (max 3 times / 5 min)</span></label>
-              <label class="check-row"><input id="cfg-auto-start" type="checkbox" /><span>Auto-start automatically when Crafty Neko boots</span></label>
-              <button type="submit" class="btn primary">Save Configuration</button>
+              <label class="check-row"><input id="cfg-auto-start" type="checkbox" /><span>Auto-start automatically when Sanourah boots</span></label>
+              <div class="row-gap">
+                <button type="submit" class="btn primary">Save Configuration</button>
+                <button type="button" id="srv-save-template-btn" class="btn ghost admin-only">Save as Template</button>
+              </div>
             </form>
           </div>
 
           <div class="card hidden" id="palworld-update-card">
             <div class="card-head">
               <div>
-                <h3 style="margin:0">Palworld Steam Updates</h3>
-                <p class="muted sm-text" style="margin:4px 0 0">Check Steam AppID <code>2394010</code> for new Dedicated Server patches and manually request an update (never auto-updates).</p>
+                <h3 id="game-update-title" style="margin:0">Game Server Updates</h3>
+                <p id="game-update-desc" class="muted sm-text" style="margin:4px 0 0">Check for new dedicated server releases and manually install updates when the server is stopped.</p>
               </div>
               <span class="badge neutral">Manual Only (Auto-Update OFF)</span>
             </div>
@@ -1723,12 +1738,12 @@
 
         <div class="card">
           <h3>Portable Deployment Bundle</h3>
-          <p class="muted sm-text">Move or clone Crafty Neko to any Linux VM or Windows PC. Extract and run <code>./install.sh</code> (Linux) or <code>start.bat</code> (Windows).</p>
+          <p class="muted sm-text">Move or clone Sanourah to any Linux VM or Windows PC. Extract and run <code>./install.sh</code> (Linux) or <code>start.bat</code> (Windows).</p>
           <div class="row-gap" style="margin-bottom:10px">
             <a id="dl-bundle-btn" href="/api/system/portable-bundle" class="btn primary sm">Download App Bundle (.tar.gz)</a>
             <a id="dl-bundle-bins-btn" href="/api/system/portable-bundle?include_bins=true" class="btn ghost sm">Bundle + Tunnel Binaries</a>
           </div>
-          <pre class="console-box" style="height:auto;margin:0;padding:10px 12px">tar -xzf crafty-neko-portable.tar.gz &amp;&amp; cd crafty-neko &amp;&amp; ./install.sh</pre>
+          <pre class="console-box" style="height:auto;margin:0;padding:10px 12px">tar -xzf sanourah-portable.tar.gz &amp;&amp; cd sanourah &amp;&amp; ./install.sh</pre>
         </div>
       </section>
 
@@ -1737,9 +1752,9 @@
         <header class="page-header">
           <div>
             <h1>Documentation &amp; Guides</h1>
-            <p class="muted">Learn Crafty Neko features, setup guides, keyboard shortcuts, and full Linux CLI commands.</p>
+            <p class="muted">Learn Sanourah features, setup guides, keyboard shortcuts, and full Linux CLI commands.</p>
           </div>
-          <span id="docs-channel-badge" class="ver-pill beta">v1.09 BETA</span>
+          <span id="docs-channel-badge" class="ver-pill beta">v1.19 BETA</span>
         </header>
 
         <div class="card docs-search-bar">
@@ -1776,7 +1791,7 @@
               <div class="card-head" style="margin-bottom:4px">
                 <h3 style="margin:0" id="about-heading-name">Meow</h3>
                 <div class="row-gap">
-                  <span class="ver-pill beta" data-ver-pill>v1.09 BETA</span>
+                  <span class="ver-pill beta" data-ver-pill>v1.19 BETA</span>
                   <span class="badge neutral">Locked</span>
                 </div>
               </div>
@@ -1786,7 +1801,7 @@
           <div class="list-stack" style="margin-top:8px">
             <div class="list-item">
               <span class="muted">Panel Version</span>
-              <strong id="about-disp-version">Crafty Neko v1.09 Beta</strong>
+              <strong id="about-disp-version">Sanourah v1.19 Beta</strong>
             </div>
             <div class="list-item">
               <span class="muted">Owner / Admin</span>
@@ -1818,27 +1833,28 @@
   </div>
 
   <!-- Create Server Modal -->
-  <div id="create-modal" class="modal hidden">
-    <div class="modal-card">
+  <div id="create-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cs-modal-title">
+    <div class="modal-card wide">
       <div class="card-head">
         <h2 id="cs-modal-title">Create Server — Choose Game</h2>
-        <button id="close-create-modal-btn" class="btn ghost sm">&times;</button>
+        <button id="close-create-modal-btn" class="btn ghost sm" aria-label="Close">&times;</button>
       </div>
       <div id="cs-step-game">
-        <p class="muted sm-text" style="margin:0 0 12px">Choose a game first to view its setup options:</p>
-        <div class="game-picker-grid">
-          <button type="button" class="sw-option game-choice-card" data-cs-game-pick="minecraft">
-            <div>
-              <strong>Minecraft</strong>
-              <small>Paper, Purpur, Fabric, NeoForge, Forge, Vanilla, Velocity &amp; Bedrock</small>
-            </div>
-          </button>
-          <button type="button" class="sw-option game-choice-card" data-cs-game-pick="palworld">
-            <div>
-              <strong>Palworld</strong>
-              <small>Steam Dedicated Server (UDP 8211)</small>
-            </div>
-          </button>
+        <div class="search-row wrap" style="margin-bottom:10px">
+          <input id="cs-game-search" type="search" placeholder="Search games (Minecraft, Palworld, Rust, Factorio, Terraria, CS2, Hytale, Stardew)..." autocomplete="off" style="flex:1;min-width:220px" />
+        </div>
+        <div id="cs-game-cats" class="cat-pill-row"></div>
+        <div id="cs-game-grid" class="game-picker-grid"></div>
+        <div id="cs-template-wrap" class="card hidden" style="margin-top:12px;margin-bottom:0;padding:12px">
+          <div class="card-head" style="margin-bottom:8px">
+            <h3 style="margin:0;font-size:0.95rem">Or Create from Saved Template</h3>
+          </div>
+          <div class="search-row wrap">
+            <select id="cs-template-select" style="flex:1;min-width:180px"></select>
+            <input id="cs-template-name" type="text" placeholder="New server name..." maxlength="48" style="flex:1;min-width:160px" />
+            <button type="button" id="cs-template-create-btn" class="btn primary sm">Deploy Template</button>
+            <button type="button" id="cs-template-delete-btn" class="btn ghost danger-text sm" title="Delete selected template">Delete</button>
+          </div>
         </div>
         <div class="modal-actions">
           <button type="button" id="cancel-create-step1-btn" class="btn ghost">Cancel</button>
@@ -1852,10 +1868,11 @@
           </div>
           <button type="button" id="cs-change-game-btn" class="btn ghost xs">&larr; Change Game</button>
         </div>
+        <div id="cs-preflight-box" class="alert warn hidden" style="margin-bottom:12px"></div>
         <label><span>Server Name</span><input id="cs-name" type="text" required maxlength="48" placeholder="Survival with Friends" /></label>
         <div id="cs-mc-sw-wrap">
-          <span class="field-label">Minecraft Server Software</span>
-          <div class="sw-picker eight">
+          <span class="field-label" id="cs-sw-label">Server Software / Variant</span>
+          <div class="sw-picker eight" id="cs-sw-picker">
             <label class="sw-option"><input type="radio" name="software" value="paper" checked /><div><strong>Paper</strong><small>Fast Plugins</small></div></label>
             <label class="sw-option"><input type="radio" name="software" value="purpur" /><div><strong>Purpur</strong><small>Paper + Extras</small></div></label>
             <label class="sw-option"><input type="radio" name="software" value="velocity" /><div><strong>Velocity</strong><small>Proxy Network</small></div></label>
@@ -1866,15 +1883,21 @@
             <label class="sw-option"><input type="radio" name="software" value="bedrock" /><div><strong>Bedrock</strong><small>Native UDP</small></div></label>
           </div>
         </div>
+        <div id="cs-variant-wrap" class="hidden" style="margin-bottom:10px">
+          <span class="field-label">Variant</span>
+          <div id="cs-variant-picker" class="sw-picker"></div>
+        </div>
         <div class="two-col">
           <label>
-            <span><span id="cs-version-label">Minecraft Version</span> <span id="cs-java-hint" class="badge neutral" style="margin-left:4px">Java 21</span></span>
+            <span><span id="cs-version-label">Version</span> <span id="cs-java-hint" class="badge neutral" style="margin-left:4px">Java 21</span></span>
             <select id="cs-version" required></select>
           </label>
           <label><span id="cs-port-label">Server Port (auto-assigned)</span><input id="cs-port" type="number" min="1024" max="65535" value="25565" required /></label>
         </div>
+        <div id="cs-extra-ports" class="muted sm-text hidden" style="margin-bottom:10px"></div>
         <label><span>Memory: <strong id="cs-ram-label">4096 MB (4.0 GB)</strong></span><input id="cs-ram" type="range" min="1024" max="16384" step="512" value="4096" /></label>
-        <label><span id="cs-motd-label">MOTD</span><input id="cs-motd" type="text" placeholder="Hosted on Crafty Neko" /></label>
+        <label><span id="cs-motd-label">MOTD / Description</span><input id="cs-motd" type="text" placeholder="Hosted on Sanourah" /></label>
+        <div id="cs-extra-fields" class="two-col"></div>
         <label id="cs-online-row" class="check-row"><input id="cs-online-mode" type="checkbox" checked /><span>Online Mode (Mojang auth)</span></label>
         <label id="cs-eula-row" class="check-row"><input id="cs-eula" type="checkbox" required /><span>I accept the <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer">Minecraft EULA</a></span></label>
         <div id="cs-error" class="alert error hidden"></div>
@@ -1887,9 +1910,9 @@
   </div>
 
   <!-- Install Modpack Modal -->
-  <div id="pack-modal" class="modal hidden">
+  <div id="pack-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="pm-title">
     <div class="modal-card">
-      <div class="card-head"><h2 id="pm-title">Install Modpack</h2><button id="close-pack-modal-btn" class="btn ghost sm">&times;</button></div>
+      <div class="card-head"><h2 id="pm-title">Install Modpack</h2><button id="close-pack-modal-btn" class="btn ghost sm" aria-label="Close">&times;</button></div>
       <form id="pack-install-form">
         <label><span>Server Name</span><input id="pm-name" type="text" required maxlength="48" /></label>
         <label><span>Pack Version</span><select id="pm-version" required></select></label>
@@ -1909,9 +1932,9 @@
   </div>
 
   <!-- Modrinth / CurseForge Version, Gallery & Install Modal -->
-  <div id="mr-ver-modal" class="modal hidden">
+  <div id="mr-ver-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mvm-title">
     <div class="modal-card wide">
-      <div class="card-head"><h2 id="mvm-title">Download / Install</h2><button id="close-mvm-btn" class="btn ghost sm">&times;</button></div>
+      <div class="card-head"><h2 id="mvm-title">Download / Install</h2><button id="close-mvm-btn" class="btn ghost sm" aria-label="Close">&times;</button></div>
       <div id="mvm-gallery" class="gallery-strip hidden"></div>
       <p id="mvm-desc" class="muted sm-text" style="margin-top:0"></p>
       <label><span>Choose Version</span><select id="mvm-version"></select></label>
@@ -1931,9 +1954,9 @@
   </div>
 
   <!-- User / Role Permissions Modal -->
-  <div id="perm-modal" class="modal hidden">
+  <div id="perm-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="perm-modal-title">
     <div class="modal-card wide">
-      <div class="card-head"><h2 id="perm-modal-title">Edit Permissions</h2><button id="close-perm-modal-btn" class="btn ghost sm">&times;</button></div>
+      <div class="card-head"><h2 id="perm-modal-title">Edit Permissions</h2><button id="close-perm-modal-btn" class="btn ghost sm" aria-label="Close">&times;</button></div>
       <div id="perm-modal-body"></div>
       <div class="modal-actions">
         <button id="cancel-perm-modal-btn" class="btn ghost">Cancel</button>
@@ -1943,9 +1966,9 @@
   </div>
 
   <!-- Change Own Password Modal -->
-  <div id="pw-modal" class="modal hidden">
+  <div id="pw-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
-      <div class="card-head"><h2>Change Your Password</h2><button id="close-pw-modal-btn" class="btn ghost sm">&times;</button></div>
+      <div class="card-head"><h2>Change Your Password</h2><button id="close-pw-modal-btn" class="btn ghost sm" aria-label="Close">&times;</button></div>
       <form id="pw-form">
         <label><span>Current Password</span><input id="pw-current" type="password" required autocomplete="current-password" /></label>
         <label><span>New Password (min 6 chars)</span><input id="pw-new" type="password" required minlength="6" autocomplete="new-password" /></label>
@@ -1960,9 +1983,9 @@
   </div>
 
   <!-- Admin Reset User Password Modal -->
-  <div id="admin-pw-modal" class="modal hidden">
+  <div id="admin-pw-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="admin-pw-title">
     <div class="modal-card">
-      <div class="card-head"><h2 id="admin-pw-title">Reset User Password</h2><button id="close-admin-pw-btn" class="btn ghost sm">&times;</button></div>
+      <div class="card-head"><h2 id="admin-pw-title">Reset User Password</h2><button id="close-admin-pw-btn" class="btn ghost sm" aria-label="Close">&times;</button></div>
       <form id="admin-pw-form">
         <input id="admin-pw-user" type="hidden" />
         <label><span>New Password (min 6 chars)</span><input id="admin-pw-new" type="password" required minlength="6" autocomplete="new-password" /></label>
@@ -1976,9 +1999,9 @@
   </div>
 
   <!-- Console Shortcuts Modal -->
-  <div id="shortcuts-modal" class="modal hidden">
+  <div id="shortcuts-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="sc-modal-title">
     <div class="modal-card">
-      <div class="card-head"><h2 id="sc-modal-title">Edit Console Shortcuts</h2><button id="close-sc-modal-btn" class="btn ghost sm">&times;</button></div>
+      <div class="card-head"><h2 id="sc-modal-title">Edit Console Shortcuts</h2><button id="close-sc-modal-btn" class="btn ghost sm" aria-label="Close">&times;</button></div>
       <p id="sc-modal-desc" class="muted sm-text">Customize the quick-action command buttons shown below the console.</p>
       <div id="sc-rows" class="list-stack"></div>
       <button type="button" id="sc-add-row-btn" class="btn ghost sm" style="margin-top:10px">+ Add Shortcut</button>
@@ -1990,14 +2013,14 @@
   </div>
 
   <!-- Text File Editor Modal -->
-  <div id="file-modal" class="modal hidden">
+  <div id="file-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="file-modal-title">
     <div class="modal-card wide">
       <div class="card-head">
         <div>
           <code id="file-modal-title">file</code>
           <span class="muted sm-text" style="margin-left:8px">Ctrl+S to save &bull; Tab indents</span>
         </div>
-        <button id="close-file-modal-btn" class="btn ghost sm">&times;</button>
+        <button id="close-file-modal-btn" class="btn ghost sm" aria-label="Close">&times;</button>
       </div>
       <textarea id="file-modal-editor" class="code-editor tall" spellcheck="false"></textarea>
       <div class="modal-actions">
@@ -2008,27 +2031,27 @@
   </div>
 
   <!-- Command Palette Modal (Ctrl+K) -->
-  <div id="cmd-palette-modal" class="modal hidden">
+  <div id="cmd-palette-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card palette-card">
       <div class="search-row" style="margin-bottom:10px">
         <input id="palette-input" type="text" placeholder="Jump to server, view, tab, or action... (Up/Down, Enter, Esc)" autocomplete="off" />
-        <button type="button" id="close-palette-btn" class="btn ghost sm">&times;</button>
+        <button type="button" id="close-palette-btn" class="btn ghost sm" aria-label="Close">&times;</button>
       </div>
       <div id="palette-results" class="palette-results"></div>
     </div>
   </div>
 
   <!-- Two-Factor Authentication (TOTP 2FA) Modal -->
-  <div id="totp-modal" class="modal hidden">
+  <div id="totp-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="card-head">
         <div class="row-gap">
           <h2 style="margin:0">Two-Factor Authentication</h2>
           <span id="totp-status-badge" class="badge offline">Disabled</span>
         </div>
-        <button id="close-totp-modal-btn" class="btn ghost sm">&times;</button>
+        <button id="close-totp-modal-btn" class="btn ghost sm" aria-label="Close">&times;</button>
       </div>
-      <p class="muted sm-text" style="margin-top:0">Protect your Crafty Neko account with time-based 6-digit codes (Google Authenticator, Authy, 1Password, Bitwarden).</p>
+      <p class="muted sm-text" style="margin-top:0">Protect your Sanourah account with time-based 6-digit codes (Google Authenticator, Authy, 1Password, Bitwarden).</p>
 
       <div id="totp-setup-section">
         <button type="button" id="totp-start-setup-btn" class="btn primary sm">Generate Authenticator Secret</button>
@@ -2064,7 +2087,7 @@
     </div>
   </div>
 
-  <div id="toast-stack" class="toast-stack"></div>
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
   <script src="/static/app.js"></script>
 </body>
 </html>

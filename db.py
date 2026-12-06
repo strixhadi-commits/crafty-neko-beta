@@ -16,20 +16,27 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import runtime_mgr
+import version
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "panel.db"
 
 _DB_LOCK = threading.RLock()
+_CONN_CACHE: dict[str, Any] = {"path": "", "conn": None}
 
 _ALLOWED_SERVER_FIELDS = frozenset(
     {
         "name",
+        "game_id",
         "software",
         "mc_version",
         "loader_version",
         "port",
+        "extra_ports_json",
+        "game_config_json",
+        "cpu_quota_pct",
+        "mem_limit_mb",
         "memory_mb",
         "java_major",
         "launch_mode",
@@ -192,6 +199,16 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_schedules_srv ON server_schedules(server_id);
 
+            CREATE TABLE IF NOT EXISTS server_templates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                game_id TEXT NOT NULL,
+                software TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                config_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS webhooks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 server_id TEXT NOT NULL DEFAULT '',
@@ -255,6 +272,11 @@ def init_db() -> None:
             ("pack_id", "TEXT NOT NULL DEFAULT ''"),
             ("pack_version_id", "TEXT NOT NULL DEFAULT ''"),
             ("pack_version_name", "TEXT NOT NULL DEFAULT ''"),
+            ("game_id", "TEXT NOT NULL DEFAULT ''"),
+            ("extra_ports_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("game_config_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("cpu_quota_pct", "INTEGER NOT NULL DEFAULT 0"),
+            ("mem_limit_mb", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col not in srv_cols:
                 conn.execute(f"ALTER TABLE servers ADD COLUMN {col} {col_def}")
@@ -281,8 +303,8 @@ def init_db() -> None:
                 )
 
         defaults = {
-            "panel_name": "Crafty Neko",
-            "panel_version": "1.09",
+            "panel_name": version.APP_NAME,
+            "panel_version": version.VERSION,
             "public_address": "",
             "panel_port": "8081",
             "curseforge_api_key": "",
@@ -315,11 +337,11 @@ def init_db() -> None:
             "cloud_sftp_user": "",
             "cloud_sftp_pass": "",
             "cloud_sftp_key_path": "",
-            "cloud_sftp_remote_dir": "crafty-neko-backups",
+            "cloud_sftp_remote_dir": "sanourah-backups",
             "cloud_s3_endpoint": "",
             "cloud_s3_bucket": "",
             "cloud_s3_region": "auto",
-            "cloud_s3_prefix": "crafty-neko-backups",
+            "cloud_s3_prefix": "sanourah-backups",
             "cloud_s3_access_key": "",
             "cloud_s3_secret_key": "",
             "cloud_webdav_url": "",
@@ -336,23 +358,35 @@ def init_db() -> None:
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                 (key, val),
             )
+        # Safe brand migration for existing databases
+        conn.execute(
+            "UPDATE settings SET value = ? WHERE key = 'panel_name' AND value = 'Crafty Neko'",
+            (version.APP_NAME,),
+        )
         conn.commit()
     _tighten_secret_perms()
 
 
 @contextmanager
 def get_conn() -> Iterator[sqlite3.Connection]:
-    """Thread-safe SQLite connection context manager."""
+    """Thread-safe SQLite connection context manager with connection reuse."""
     with _DB_LOCK:
-        conn = sqlite3.connect(DB_PATH, timeout=15.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA busy_timeout=15000;")
-        try:
-            yield conn
-        finally:
-            conn.close()
+        target_path = str(DB_PATH)
+        conn = _CONN_CACHE.get("conn")
+        if conn is None or _CONN_CACHE.get("path") != target_path:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            conn = sqlite3.connect(DB_PATH, timeout=15.0, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA busy_timeout=15000;")
+            _CONN_CACHE["path"] = target_path
+            _CONN_CACHE["conn"] = conn
+        yield conn
 
 
 def get_setting(key: str, default: str = "") -> str:
@@ -405,8 +439,8 @@ def create_user(username: str, password: str, role: str = "admin") -> dict[str, 
         raise ValueError("Username must be 2 to 32 characters.")
     if any(ch in username for ch in ("|", "/", "\\", "\n", "\r", "'", '"', "<", ">")):
         raise ValueError("Username contains invalid characters.")
-    if len(password) < 6:
-        raise ValueError("Password must be at least 6 characters.")
+    if len(password) < 6 or len(password) > 256:
+        raise ValueError("Password must be 6 to 256 characters.")
     role = role.strip().lower()
     if role not in ("admin", "user"):
         raise ValueError("Role must be 'admin' or 'user'.")
@@ -466,14 +500,16 @@ def create_initial_admin(username: str, password: str) -> dict[str, Any]:
         raise ValueError("Username must be 2 to 32 characters.")
     if any(ch in username for ch in ("|", "/", "\\", "\n", "\r", "'", '"', "<", ">")):
         raise ValueError("Username contains invalid characters.")
-    if len(password or "") < 6:
-        raise ValueError("Password must be at least 6 characters.")
+    if len(password or "") < 6 or len(password or "") > 256:
+        raise ValueError("Password must be 6 to 256 characters.")
     salt = secrets.token_hex(16)
     pw_hash = _hash_password(password, salt)
     created = utc_now_iso()
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()
         if row and int(row["c"]) > 0:
+            conn.rollback()
             raise PermissionError("Initial setup has already been completed.")
         conn.execute(
             "INSERT INTO users (username, password_hash, salt, role, token_version, created_at) "
@@ -687,8 +723,8 @@ def set_user_roles(username: str, role_ids: list[int]) -> None:
 
 
 def update_user_password(username: str, new_password: str) -> None:
-    if len(new_password) < 6:
-        raise ValueError("Password must be at least 6 characters.")
+    if len(new_password) < 6 or len(new_password) > 256:
+        raise ValueError("Password must be 6 to 256 characters.")
     salt = secrets.token_hex(16)
     pw_hash = _hash_password(new_password, salt)
     with get_conn() as conn:
@@ -834,7 +870,7 @@ def revoke_session_token(token: str) -> None:
     parts = token.split("|")
     if len(parts) >= 3:
         try:
-            exp = max(now + 60, int(parts[1]))
+            exp = min(now + 7 * 86400, max(now + 60, int(parts[1])))
         except ValueError:
             pass
     tok_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -934,8 +970,9 @@ def insert_server(server: dict[str, Any]) -> None:
                  install_state, install_error, created_at,
                  loader_version, launch_mode, launch_target, jvm_args, auto_restart, auto_start,
                  backup_interval_hours, backup_keep_count, backup_nas_mode, action_token,
-                 pack_source, pack_id, pack_version_id, pack_version_name)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 pack_source, pack_id, pack_version_id, pack_version_name,
+                 game_id, extra_ports_json, game_config_json, cpu_quota_pct, mem_limit_mb)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 server["id"],
@@ -962,6 +999,11 @@ def insert_server(server: dict[str, Any]) -> None:
                 server.get("pack_id", ""),
                 server.get("pack_version_id", ""),
                 server.get("pack_version_name", ""),
+                server.get("game_id", ""),
+                server.get("extra_ports_json", "{}"),
+                server.get("game_config_json", "{}"),
+                int(server.get("cpu_quota_pct") or 0),
+                int(server.get("mem_limit_mb") or 0),
             ),
         )
         conn.commit()
@@ -997,8 +1039,46 @@ def update_server_fields(server_id: str, **fields: Any) -> None:
 
 def delete_server_record(server_id: str) -> None:
     with get_conn() as conn:
+        conn.execute("DELETE FROM webhooks WHERE server_id = ?", (server_id,))
         conn.execute("DELETE FROM servers WHERE id = ?", (server_id,))
         conn.commit()
+
+
+# ---- Server Templates ----
+
+def list_templates() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM server_templates ORDER BY created_at DESC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_template(template_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM server_templates WHERE id = ?", (int(template_id),)).fetchone()
+        return dict(row) if row else None
+
+
+def create_template(name: str, game_id: str, software: str, description: str, config_json: str) -> dict[str, Any]:
+    clean = (name or "").strip()
+    if not clean or len(clean) > 64:
+        raise ValueError("Template name must be 1 to 64 characters.")
+    created = utc_now_iso()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO server_templates (name, game_id, software, description, config_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (clean, game_id, software, (description or "").strip()[:240], config_json, created),
+        )
+        conn.commit()
+        tid = int(cur.lastrowid)
+    return get_template(tid) or {"id": tid, "name": clean, "game_id": game_id, "software": software}
+
+
+def delete_template(template_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM server_templates WHERE id = ?", (int(template_id),))
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def verify_server_action_token(server_id: str, token: str) -> dict[str, Any] | None:

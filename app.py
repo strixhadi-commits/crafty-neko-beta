@@ -27,19 +27,21 @@ from typing import Any, Callable
 import ai_mgr
 import cloud_backup
 import db
+import games
 import mc_api
 import runtime_mgr
 import server_mgr
 import totp_util
 import tunnel_mgr
+import version
 import webhooks
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 TMP_DIR = BASE_DIR / "data" / "tmp"
 
-DEFAULT_PANEL_NAME = "Crafty Neko"
-DEFAULT_PANEL_VERSION = "1.09"
+DEFAULT_PANEL_NAME = version.APP_NAME
+DEFAULT_PANEL_VERSION = version.VERSION
 ALLOWED_CAT_AESTHETICS = ("off", "subtle", "cozy", "full")
 
 
@@ -54,8 +56,9 @@ def _brand_version() -> str:
 
 
 def _build_docs_payload(channel: str) -> dict[str, Any]:
-    cli_bin = "crafty-neko-beta" if channel == "beta" else "crafty-neko"
+    cli_bin = "sanourah-beta" if channel == "beta" else "sanourah"
     cli_alias = "mc-beta" if channel == "beta" else "mc"
+    svc_name = "crafty-neko-beta.service" if channel == "beta" else "crafty-neko.service"
     default_port = "8081" if channel == "beta" else "8080"
     sections: list[dict[str, Any]] = []
     cmd_doc = BASE_DIR / "COMMANDS.md"
@@ -81,7 +84,7 @@ def _build_docs_payload(channel: str) -> dict[str, Any]:
                     cmd_clean = cmd_txt.replace("`", "")
                     cmd_clean = re.sub(r"\s*\*\([^)]*\)\*", "", cmd_clean).strip()
                     if channel == "beta":
-                        cmd_clean = cmd_clean.replace("crafty-neko ", "crafty-neko-beta ")
+                        cmd_clean = cmd_clean.replace("sanourah ", "sanourah-beta ").replace("crafty-neko ", "crafty-neko-beta ")
                     desc_clean = desc_txt.replace("`", "").replace("**", "").strip()
                     cur_sec["commands"].append({"cmd": cmd_clean, "desc": desc_clean})
         sections = [s for s in sections if s["commands"]]
@@ -92,10 +95,8 @@ def _build_docs_payload(channel: str) -> dict[str, Any]:
         "port": int(db.get_setting("panel_port", default_port) or default_port),
         "cli_bin": cli_bin,
         "cli_alias": cli_alias,
-        "service_name": f"{cli_bin}.service",
-        "allowed_software": list(
-            getattr(server_mgr, "ALLOWED_SOFTWARE", ("paper", "purpur", "fabric", "neoforge", "forge", "vanilla"))
-        ),
+        "service_name": svc_name,
+        "allowed_software": list(getattr(server_mgr, "ALLOWED_SOFTWARE", games.ALL_SOFTWARE_IDS)),
         "themes": ["dark", "light", "cyber", "sunset", "aurora"],
         "cat_aesthetics_modes": list(ALLOWED_CAT_AESTHETICS),
         "cli_sections": sections,
@@ -147,7 +148,7 @@ def _cleanup_tmp_dir(max_age_sec: int = 3600) -> None:
     for item in TMP_DIR.iterdir():
         if not item.is_file():
             continue
-        if item.name.startswith(("up-", "addons-", "world-", "crafty-neko-portable-", "update-")):
+        if item.name.startswith(("up-", "addons-", "world-", "sanourah-portable-", "crafty-neko-portable-", "update-")):
             try:
                 if item.stat().st_mtime < cutoff:
                     item.unlink(missing_ok=True)
@@ -161,13 +162,16 @@ SRV_MGR = server_mgr.ServerManager()
 TUN_MGR = tunnel_mgr.TunnelManager()
 
 _SERVER_CTRL: dict[str, Any] = {
-    "host": os.environ.get("CRAFTY_NEKO_HOST", "0.0.0.0"),
-    "port": int(os.environ.get("CRAFTY_NEKO_PORT") or db.get_setting("panel_port", "8081") or 8081),
+    "host": os.environ.get("SANOURAH_HOST") or os.environ.get("CRAFTY_NEKO_HOST", "0.0.0.0"),
+    "port": int(os.environ.get("SANOURAH_PORT") or os.environ.get("CRAFTY_NEKO_PORT") or db.get_setting("panel_port", "8081") or 8081),
     "server": None,
     "rebind_port": None,
     "stopping": False,
     "lock": threading.Lock(),
 }
+_SSE_LOCK = threading.Lock()
+_ACTIVE_SSE_STREAMS = 0
+_MAX_SSE_STREAMS = 32
 
 
 def _probe_port_available(host: str, port: int) -> None:
@@ -277,46 +281,47 @@ def _prom_escape(val: Any) -> str:
     return str(val).replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
-def _build_prometheus_metrics() -> bytes:
+def _build_prometheus_metrics(legacy: bool = False) -> bytes:
     stats = runtime_mgr.get_system_stats()
     mem = stats.get("memory") or {}
     disk = stats.get("disk") or {}
     servers = SRV_MGR.list_servers()
     online_total = sum(1 for s in servers if s.get("state") == "online")
+    pfx = "crafty_neko" if legacy else "sanourah"
     lines = [
-        "# HELP crafty_neko_host_cpu_percent Host CPU utilization percentage.",
-        "# TYPE crafty_neko_host_cpu_percent gauge",
-        f"crafty_neko_host_cpu_percent {float(stats.get('cpu_percent', 0.0)):.2f}",
-        "# HELP crafty_neko_host_ram_used_mb Host memory used in MB.",
-        "# TYPE crafty_neko_host_ram_used_mb gauge",
-        f"crafty_neko_host_ram_used_mb {float(mem.get('used_mb', 0.0)):.2f}",
-        "# HELP crafty_neko_host_ram_total_mb Host total memory in MB.",
-        "# TYPE crafty_neko_host_ram_total_mb gauge",
-        f"crafty_neko_host_ram_total_mb {float(mem.get('total_mb', 0.0)):.2f}",
-        "# HELP crafty_neko_host_disk_free_mb Host free disk space in MB.",
-        "# TYPE crafty_neko_host_disk_free_mb gauge",
-        f"crafty_neko_host_disk_free_mb {float(disk.get('free_mb', 0.0)):.2f}",
-        "# HELP crafty_neko_host_disk_total_mb Host total disk space in MB.",
-        "# TYPE crafty_neko_host_disk_total_mb gauge",
-        f"crafty_neko_host_disk_total_mb {float(disk.get('total_mb', 0.0)):.2f}",
-        "# HELP crafty_neko_servers_total Total servers managed by Crafty Neko.",
-        "# TYPE crafty_neko_servers_total gauge",
-        f"crafty_neko_servers_total {len(servers)}",
-        "# HELP crafty_neko_servers_online Currently online Minecraft servers.",
-        "# TYPE crafty_neko_servers_online gauge",
-        f"crafty_neko_servers_online {online_total}",
-        "# HELP crafty_neko_server_online Whether a server is online (1) or not (0).",
-        "# TYPE crafty_neko_server_online gauge",
-        "# HELP crafty_neko_server_ram_mb Server process resident memory in MB.",
-        "# TYPE crafty_neko_server_ram_mb gauge",
-        "# HELP crafty_neko_server_ram_limit_mb Server configured Xmx memory limit in MB.",
-        "# TYPE crafty_neko_server_ram_limit_mb gauge",
-        "# HELP crafty_neko_server_cpu_percent Server process CPU utilization percentage.",
-        "# TYPE crafty_neko_server_cpu_percent gauge",
-        "# HELP crafty_neko_server_players_online Players currently connected to the server.",
-        "# TYPE crafty_neko_server_players_online gauge",
-        "# HELP crafty_neko_server_disk_mb Server directory disk usage in MB.",
-        "# TYPE crafty_neko_server_disk_mb gauge",
+        f"# HELP {pfx}_host_cpu_percent Host CPU utilization percentage.",
+        f"# TYPE {pfx}_host_cpu_percent gauge",
+        f"{pfx}_host_cpu_percent {float(stats.get('cpu_percent', 0.0)):.2f}",
+        f"# HELP {pfx}_host_ram_used_mb Host memory used in MB.",
+        f"# TYPE {pfx}_host_ram_used_mb gauge",
+        f"{pfx}_host_ram_used_mb {float(mem.get('used_mb', 0.0)):.2f}",
+        f"# HELP {pfx}_host_ram_total_mb Host total memory in MB.",
+        f"# TYPE {pfx}_host_ram_total_mb gauge",
+        f"{pfx}_host_ram_total_mb {float(mem.get('total_mb', 0.0)):.2f}",
+        f"# HELP {pfx}_host_disk_free_mb Host free disk space in MB.",
+        f"# TYPE {pfx}_host_disk_free_mb gauge",
+        f"{pfx}_host_disk_free_mb {float(disk.get('free_mb', 0.0)):.2f}",
+        f"# HELP {pfx}_host_disk_total_mb Host total disk space in MB.",
+        f"# TYPE {pfx}_host_disk_total_mb gauge",
+        f"{pfx}_host_disk_total_mb {float(disk.get('total_mb', 0.0)):.2f}",
+        f"# HELP {pfx}_servers_total Total servers managed by Sanourah.",
+        f"# TYPE {pfx}_servers_total gauge",
+        f"{pfx}_servers_total {len(servers)}",
+        f"# HELP {pfx}_servers_online Currently online game servers.",
+        f"# TYPE {pfx}_servers_online gauge",
+        f"{pfx}_servers_online {online_total}",
+        f"# HELP {pfx}_server_online Whether a server is online (1) or not (0).",
+        f"# TYPE {pfx}_server_online gauge",
+        f"# HELP {pfx}_server_ram_mb Server process resident memory in MB.",
+        f"# TYPE {pfx}_server_ram_mb gauge",
+        f"# HELP {pfx}_server_ram_limit_mb Server configured memory limit in MB.",
+        f"# TYPE {pfx}_server_ram_limit_mb gauge",
+        f"# HELP {pfx}_server_cpu_percent Server process CPU utilization percentage.",
+        f"# TYPE {pfx}_server_cpu_percent gauge",
+        f"# HELP {pfx}_server_players_online Players currently connected to the server.",
+        f"# TYPE {pfx}_server_players_online gauge",
+        f"# HELP {pfx}_server_disk_mb Server directory disk usage in MB.",
+        f"# TYPE {pfx}_server_disk_mb gauge",
     ]
     for s in servers:
         lbl = (
@@ -325,21 +330,21 @@ def _build_prometheus_metrics() -> bytes:
             f'software="{_prom_escape(s["software"])}",'
             f'mc_version="{_prom_escape(s["mc_version"])}"'
         )
-        lines.append(f"crafty_neko_server_online{{{lbl}}} {1 if s.get('state') == 'online' else 0}")
-        lines.append(f"crafty_neko_server_ram_mb{{{lbl}}} {float(s.get('ram_mb') or 0.0):.2f}")
-        lines.append(f"crafty_neko_server_ram_limit_mb{{{lbl}}} {float(s.get('memory_mb') or 0.0):.2f}")
-        lines.append(f"crafty_neko_server_cpu_percent{{{lbl}}} {float(s.get('cpu_percent') or 0.0):.2f}")
-        lines.append(f"crafty_neko_server_players_online{{{lbl}}} {int(s.get('online_count') or 0)}")
-        lines.append(f"crafty_neko_server_disk_mb{{{lbl}}} {float(s.get('disk_mb') or 0.0):.2f}")
+        lines.append(f"{pfx}_server_online{{{lbl}}} {1 if s.get('state') == 'online' else 0}")
+        lines.append(f"{pfx}_server_ram_mb{{{lbl}}} {float(s.get('ram_mb') or 0.0):.2f}")
+        lines.append(f"{pfx}_server_ram_limit_mb{{{lbl}}} {float(s.get('memory_mb') or 0.0):.2f}")
+        lines.append(f"{pfx}_server_cpu_percent{{{lbl}}} {float(s.get('cpu_percent') or 0.0):.2f}")
+        lines.append(f"{pfx}_server_players_online{{{lbl}}} {int(s.get('online_count') or 0)}")
+        lines.append(f"{pfx}_server_disk_mb{{{lbl}}} {float(s.get('disk_mb') or 0.0):.2f}")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-class CraftHTTPServer(ThreadingHTTPServer):
+class SanourahHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
 
-class CraftyNekoHandler(BaseHTTPRequestHandler):
+class SanourahHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def setup(self) -> None:
@@ -610,8 +615,15 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
         sequenced: bool = False,
         auth_check_fn: Callable[[], bool] | None = None,
     ) -> None:
+        global _ACTIVE_SSE_STREAMS
+        with _SSE_LOCK:
+            if _ACTIVE_SSE_STREAMS >= _MAX_SSE_STREAMS:
+                cleanup_fn(q)
+                self._send_error_json(429, "Too many concurrent log/event streams.")
+                return
+            _ACTIVE_SSE_STREAMS += 1
         try:
-            self.connection.settimeout(None)
+            self.connection.settimeout(30.0)
         except Exception:
             pass
         self.close_connection = True
@@ -651,6 +663,8 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
             pass
         finally:
             cleanup_fn(q)
+            with _SSE_LOCK:
+                _ACTIVE_SSE_STREAMS = max(0, _ACTIVE_SSE_STREAMS - 1)
 
     def do_GET(self) -> None:
         self._dispatch("GET")
@@ -824,7 +838,7 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                     return
                 self._send_bytes(
                     200,
-                    _build_prometheus_metrics(),
+                    _build_prometheus_metrics(legacy=(qparam("legacy") == "1")),
                     "text/plain; version=0.0.4; charset=utf-8",
                     {"Cache-Control": "no-store"},
                 )
@@ -835,9 +849,8 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                 tok_val = self._session_cookie_value()
                 cur_u = self._current_user()
                 _clear_session_idle(tok_val)
-                if tok_val:
+                if cur_u and tok_val:
                     db.revoke_session_token(tok_val)
-                if cur_u:
                     db.add_audit_log(cur_u["username"], "auth", "Signed out")
                 self._send_json(
                     200,
@@ -860,7 +873,10 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                     return
                 sid = urllib.parse.unquote(hparts[0])
                 action = hparts[1].strip().lower()
-                tok = (self.headers.get("X-Crafty-Neko-Token") or "") or qparam("token")
+                if action != "status" and method != "POST":
+                    self._send_error_json(405, "Mutating webhook actions require POST.")
+                    return
+                tok = (self.headers.get("X-Sanourah-Token") or self.headers.get("X-Crafty-Neko-Token") or "") or qparam("token")
                 if not tok and method == "POST":
                     try:
                         tok = str(self._read_json_body().get("token", ""))
@@ -1294,7 +1310,7 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                     old_p = urllib.parse.urlparse(old_ai_url)
                     new_p = urllib.parse.urlparse(raw_url)
                     if (
-                        old_ai_url
+                        raw_url != old_ai_url
                         and (old_p.scheme.lower(), old_p.netloc.lower()) != (new_p.scheme.lower(), new_p.netloc.lower())
                         and not new_ai_key
                     ):
@@ -1366,12 +1382,19 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                 cutoff_ts = 0 if clear_all else (time.time() - max(1, days) * 86400)
                 if server_mgr.SERVERS_DIR.exists():
                     for srv_dir in server_mgr.SERVERS_DIR.iterdir():
-                        if not srv_dir.is_dir():
+                        if srv_dir.is_symlink() or not srv_dir.is_dir():
                             continue
-                        for sub_name, glob_pat in (("logs", "*.log.gz"), ("crash-reports", "*.txt")):
+                        for sub_name, glob_pat in (
+                            ("logs", "*.log.gz"),
+                            ("crash-reports", "*.txt"),
+                            ("Pal/Saved/Logs", "*.log"),
+                            ("Pal/Saved/Crashes", "*"),
+                        ):
                             d = srv_dir / sub_name
-                            if d.is_dir():
+                            if not d.is_symlink() and d.is_dir():
                                 for f in d.glob(glob_pat):
+                                    if f.is_symlink() or not f.is_file():
+                                        continue
                                     try:
                                         st = f.stat()
                                         if clear_all or st.st_mtime < cutoff_ts:
@@ -1548,29 +1571,37 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
             if path == "/api/system/portable-bundle" and method == "GET":
                 self._require_admin(user)
                 TMP_DIR.mkdir(parents=True, exist_ok=True)
-                bundle_path = TMP_DIR / f"crafty-neko-portable-{secrets.token_hex(4)}.tar.gz"
+                bundle_path = TMP_DIR / f"sanourah-portable-{secrets.token_hex(4)}.tar.gz"
                 include_bins = qparam("include_bins", "false").lower() == "true"
+
+                def _tar_filter(ti: tarfile.TarInfo) -> tarfile.TarInfo | None:
+                    if "__pycache__" in ti.name or ti.name.endswith(".pyc"):
+                        return None
+                    return ti
+
                 try:
                     with tarfile.open(bundle_path, "w:gz", compresslevel=5) as tf:
                         for pyf in sorted(BASE_DIR.glob("*.py")):
-                            tf.add(pyf, arcname=f"crafty-neko/{pyf.name}")
+                            tf.add(pyf, arcname=f"sanourah/{pyf.name}")
                         for aux in (
                             sorted(BASE_DIR.glob("*.sh"))
                             + sorted(BASE_DIR.glob("*.bat"))
                             + sorted(BASE_DIR.glob("*.md"))
                         ):
-                            tf.add(aux, arcname=f"crafty-neko/{aux.name}")
+                            tf.add(aux, arcname=f"sanourah/{aux.name}")
+                        if (BASE_DIR / "games").is_dir():
+                            tf.add(BASE_DIR / "games", arcname="sanourah/games", filter=_tar_filter)
                         if (BASE_DIR / "static").is_dir():
-                            tf.add(BASE_DIR / "static", arcname="crafty-neko/static")
+                            tf.add(BASE_DIR / "static", arcname="sanourah/static")
                         mc_cli = BASE_DIR / "bin" / "mc"
                         if mc_cli.is_file():
-                            tf.add(mc_cli, arcname="crafty-neko/bin/mc")
+                            tf.add(mc_cli, arcname="sanourah/bin/mc")
                         if include_bins and (BASE_DIR / "bin").is_dir():
                             for b in (BASE_DIR / "bin").iterdir():
-                                if b.is_file() and b.name != "mc":
-                                    tf.add(b, arcname=f"crafty-neko/bin/{b.name}")
+                                if b.name != "mc" and not b.is_symlink():
+                                    tf.add(b, arcname=f"sanourah/bin/{b.name}", filter=_tar_filter)
                     db.add_audit_log(actor, "system", f"Downloaded portable {_brand_name()} installer bundle")
-                    self._stream_file_download(bundle_path, "crafty-neko-portable.tar.gz")
+                    self._stream_file_download(bundle_path, "sanourah-portable.tar.gz")
                 finally:
                     bundle_path.unlink(missing_ok=True)
                 return
@@ -1637,17 +1668,6 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"versions": versions})
                 return
 
-            if path == "/api/modpacks/modrinth/search" and method == "GET":
-                results = mc_api.search_modrinth_modpacks(
-                    qparam("q"),
-                    qparam("loader"),
-                    qparam("mc_version"),
-                    offset=int(qparam("offset", "0")),
-                    sort=qparam("sort", "downloads"),
-                )
-                self._send_json(200, {"results": results})
-                return
-
             if path.startswith("/api/modpacks/modrinth/") and path.endswith("/versions") and method == "GET":
                 pid = urllib.parse.unquote(path.split("/")[4])
                 self._send_json(200, {"versions": mc_api.get_modrinth_pack_versions(pid)})
@@ -1672,19 +1692,6 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                     index=int(qparam("offset", "0")),
                 )
                 self._send_json(200, res)
-                return
-
-            if path == "/api/modpacks/curseforge/search" and method == "GET":
-                key = db.get_setting("curseforge_api_key", "")
-                results = mc_api.search_curseforge(
-                    key,
-                    query=qparam("q"),
-                    class_id=4471,
-                    mc_version=qparam("mc_version"),
-                    loader=qparam("loader"),
-                    index=int(qparam("offset", "0")),
-                )
-                self._send_json(200, {"results": results})
                 return
 
             if path.startswith("/api/modpacks/curseforge/") and path.endswith("/files") and method == "GET":
@@ -1796,11 +1803,55 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/games/catalog" and method == "GET":
+                self._send_json(
+                    200,
+                    {
+                        "games": games.get_catalog_for_ui(BASE_DIR),
+                        "cgroups_available": runtime_mgr.has_systemd_user_cgroups(),
+                    },
+                )
+                return
+
+            if path == "/api/games/factorio/mods/search" and method == "GET":
+                self._send_json(
+                    200,
+                    {
+                        "results": games.factorio.search_factorio_mod_portal(
+                            qparam("q"),
+                            page_size=int(qparam("limit", "20") or 20),
+                        )
+                    },
+                )
+                return
+
+            if path == "/api/templates" and method == "GET":
+                self._send_json(200, {"templates": db.list_templates()})
+                return
+
+            if path == "/api/templates" and method == "POST":
+                self._require_admin(user)
+                created = SRV_MGR.create_server_from_template(self._read_json_body(), actor=actor)
+                created["my_permissions"] = db.get_effective_permissions(user, created["id"])
+                _attach_tunnel_meta(created)
+                self._send_json(201, {"server": created})
+                return
+
+            if path.startswith("/api/templates/") and method == "DELETE":
+                self._require_admin(user)
+                tid = urllib.parse.unquote(path.split("/", 3)[3]).strip("/")
+                if not tid or not db.delete_template(tid):
+                    raise FileNotFoundError("Template not found.")
+                db.add_audit_log(actor, "system", f"Deleted server template '{tid}'")
+                self._send_json(200, {"deleted": tid})
+                return
+
             # Servers collection & Imports
             if path == "/api/servers/next-port" and method == "GET":
                 self._require_admin(user)
                 sw = qparam("software", "").strip().lower()
-                start_port = 8211 if sw == "palworld" else (19132 if sw == "bedrock" else 25565)
+                ad = games.get_adapter(sw)
+                start_port = ad.default_port if ad else 25565
                 self._send_json(200, {"port": db.get_next_available_port(start_port)})
                 return
 
@@ -1934,10 +1985,32 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
 
                 if sub == "/regenerate-token" and method == "POST":
                     self._require_admin(user)
+                    SRV_MGR._require_server(sid)
                     new_tok = secrets.token_urlsafe(20)
                     db.update_server_fields(sid, action_token=new_tok)
                     db.add_audit_log(actor, "hook", f"Regenerated external token for '{sid}'")
                     self._send_json(200, {"action_token": new_tok})
+                    return
+
+                if sub == "/save-template" and method == "POST":
+                    self._require_admin(user)
+                    body = self._read_json_body()
+                    tpl = SRV_MGR.save_server_as_template(sid, str(body.get("name", "")), actor=actor)
+                    self._send_json(201, {"template": tpl})
+                    return
+
+                if sub == "/game-update/check" and method == "GET":
+                    self._require_admin(user)
+                    self._send_json(200, SRV_MGR.check_game_update(sid))
+                    return
+
+                if sub == "/game-update/apply" and method == "POST":
+                    self._require_admin(user)
+                    res = SRV_MGR.apply_game_update(sid, actor=actor)
+                    if isinstance(res, dict) and isinstance(res.get("server"), dict):
+                        res["server"]["my_permissions"] = db.get_effective_permissions(user, sid)
+                        _attach_tunnel_meta(res["server"])
+                    self._send_json(200, res)
                     return
 
                 if sub == "/palworld/update-check" and method == "GET":
@@ -2327,7 +2400,11 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
 
                 if sub == "/properties" and method == "PUT":
                     self._require_server_perm(user, sid, "can_files")
-                    self._send_json(200, SRV_MGR.write_properties(sid, self._read_json_body(), actor=actor))
+                    is_admin = user.get("role") == "admin"
+                    self._send_json(
+                        200,
+                        SRV_MGR.write_properties(sid, self._read_json_body(), actor=actor, is_admin=is_admin),
+                    )
                     return
 
                 if sub == "/players" and method == "GET":
@@ -2374,26 +2451,6 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                         self._stream_file_download(zip_path, dl_name)
                     finally:
                         zip_path.unlink(missing_ok=True)
-                    return
-
-                if sub == "/addons/search" and method == "GET":
-                    self._require_server_perm(user, sid, "can_mods")
-                    srv = SRV_MGR.get_server(sid)
-                    sw = (
-                        srv["software"]
-                        if srv["software"] in ("fabric", "neoforge", "forge", "paper", "purpur", "velocity")
-                        else "neoforge"
-                    )
-                    results = mc_api.search_modrinth(
-                        qparam("q"),
-                        sw,
-                        srv["mc_version"],
-                        offset=int(qparam("offset", "0")),
-                        sort=qparam("sort", "downloads"),
-                        category=qparam("category"),
-                        environment=qparam("environment"),
-                    )
-                    self._send_json(200, {"results": results})
                     return
 
                 if sub == "/addons/install" and method == "POST":
@@ -2536,6 +2593,7 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                         self._send_json(200, cloud_backup.upload_backup(sid, bpath, actor=actor))
                         return
                     if baction == "restore" and method == "POST":
+                        self._require_admin(user)
                         body = self._read_json_body()
                         create_snap = bool(body.get("create_snapshot", True))
                         res = SRV_MGR.restore_backup(sid, bname, actor=actor, create_snapshot=create_snap)
@@ -2555,7 +2613,7 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                 if sub == "/files" and method == "DELETE":
                     self._require_server_perm(user, sid, "can_files")
                     rel = qparam("path")
-                    SRV_MGR.delete_path(sid, rel)
+                    SRV_MGR.delete_path(sid, rel, is_admin=(user.get("role") == "admin"))
                     self._send_json(200, {"deleted": rel})
                     return
 
@@ -2568,7 +2626,10 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                     self._require_server_perm(user, sid, "can_files")
                     body = self._read_json_body()
                     SRV_MGR.write_text_file(
-                        sid, str(body.get("path", "")), str(body.get("content", ""))
+                        sid,
+                        str(body.get("path", "")),
+                        str(body.get("content", "")),
+                        is_admin=(user.get("role") == "admin"),
                     )
                     self._send_json(200, {"ok": True})
                     return
@@ -2581,6 +2642,7 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                         str(body.get("dir", "")),
                         str(body.get("name", "")),
                         str(body.get("content", "")),
+                        is_admin=(user.get("role") == "admin"),
                     )
                     self._send_json(201, created)
                     return
@@ -2590,7 +2652,11 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                     tmp_path = self._stream_body_to_temp_file(MAX_STREAM_UPLOAD)
                     try:
                         res = SRV_MGR.save_uploaded_file(
-                            sid, qparam("dir"), qparam("filename"), tmp_path
+                            sid,
+                            qparam("dir"),
+                            qparam("filename"),
+                            tmp_path,
+                            is_admin=(user.get("role") == "admin"),
                         )
                         self._send_json(200, res)
                     except Exception:
@@ -2614,14 +2680,21 @@ class CraftyNekoHandler(BaseHTTPRequestHandler):
                 if sub == "/files/rename" and method == "POST":
                     self._require_server_perm(user, sid, "can_files")
                     body = self._read_json_body()
-                    SRV_MGR.rename_path(sid, str(body.get("path", "")), str(body.get("new_name", "")))
+                    SRV_MGR.rename_path(
+                        sid,
+                        str(body.get("path", "")),
+                        str(body.get("new_name", "")),
+                        is_admin=(user.get("role") == "admin"),
+                    )
                     self._send_json(200, {"ok": True})
                     return
 
                 if sub == "/files/unzip" and method == "POST":
                     self._require_server_perm(user, sid, "can_files")
                     body = self._read_json_body()
-                    count = SRV_MGR.unzip_file(sid, str(body.get("path", "")))
+                    count = SRV_MGR.unzip_file(
+                        sid, str(body.get("path", "")), is_admin=(user.get("role") == "admin")
+                    )
                     self._send_json(200, {"extracted": count})
                     return
 
@@ -2659,15 +2732,18 @@ def main() -> None:
         db.set_setting("theme_updated_at", str(int(time.time() * 1000)))
     if not db.get_setting("cat_updated_at", ""):
         db.set_setting("cat_updated_at", str(int(time.time() * 1000)))
-    host = os.environ.get("CRAFTY_NEKO_HOST", "0.0.0.0")
-    port = int(os.environ.get("CRAFTY_NEKO_PORT") or db.get_setting("panel_port", "8081") or 8081)
+    host = os.environ.get("SANOURAH_HOST") or os.environ.get("CRAFTY_NEKO_HOST", "0.0.0.0")
+    port = int(
+        os.environ.get("SANOURAH_PORT")
+        or os.environ.get("CRAFTY_NEKO_PORT")
+        or db.get_setting("panel_port", "8081")
+        or 8081
+    )
     last_good_port = port
     shutdown_once = threading.Event()
 
-    def _graceful_shutdown(*_args: Any) -> None:
-        if shutdown_once.is_set():
-            return
-        shutdown_once.set()
+    def _shutdown_watcher() -> None:
+        shutdown_once.wait()
         print(f"[{_brand_name()} Beta] Shutting down tunnels and servers...", flush=True)
         with _SERVER_CTRL["lock"]:
             _SERVER_CTRL["stopping"] = True
@@ -2684,6 +2760,12 @@ def main() -> None:
         if cur_srv is not None:
             threading.Thread(target=cur_srv.shutdown, daemon=True).start()
 
+    threading.Thread(target=_shutdown_watcher, daemon=True).start()
+
+    def _graceful_shutdown(*_args: Any) -> None:
+        # Async-signal-safe: only wake up the dedicated shutdown watcher thread.
+        shutdown_once.set()
+
     try:
         signal.signal(signal.SIGTERM, _graceful_shutdown)
     except Exception:
@@ -2696,7 +2778,7 @@ def main() -> None:
                 break
             _SERVER_CTRL["rebind_port"] = None
             try:
-                server = CraftHTTPServer((host, port), CraftyNekoHandler)
+                server = SanourahHTTPServer((host, port), SanourahHandler)
             except OSError as exc:
                 if port != last_good_port:
                     print(
@@ -2706,7 +2788,7 @@ def main() -> None:
                     )
                     port = last_good_port
                     db.set_setting("panel_port", str(last_good_port))
-                    server = CraftHTTPServer((host, port), CraftyNekoHandler)
+                    server = SanourahHTTPServer((host, port), SanourahHandler)
                 else:
                     raise
             last_good_port = port

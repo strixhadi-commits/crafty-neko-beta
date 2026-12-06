@@ -77,7 +77,7 @@ def verify_totp(
     return False
 
 
-def build_otpauth_uri(username: str, secret: str, issuer: str = "Crafty Neko") -> str:
+def build_otpauth_uri(username: str, secret: str, issuer: str = "Sanourah") -> str:
     label = urllib.parse.quote(f"{issuer}:{username}")
     params = urllib.parse.urlencode(
         {

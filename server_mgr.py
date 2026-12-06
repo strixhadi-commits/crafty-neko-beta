@@ -1,4 +1,4 @@
-"""Minecraft server lifecycle, loaders, Modrinth/CurseForge packs, imports, safe backups, and files."""
+"""Multi-game server lifecycle, adapters, Modrinth/CurseForge packs, imports, safe backups, and files."""
 
 from __future__ import annotations
 
@@ -28,8 +28,14 @@ from typing import Any
 
 import cloud_backup
 import db
+import games
+from games.base import read_extra_ports, read_game_cfg
+from games.palworld import poll_palworld_rest_status
 import mc_api
+import rcon_client
 import runtime_mgr
+import steam_mgr
+import version
 import webhooks
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -41,19 +47,18 @@ MAX_CONSOLE_LINES = 800
 MAX_EDIT_BYTES = 512 * 1024
 MAX_ZIP_EXTRACT_FILES = 30000
 MAX_ZIP_EXTRACT_BYTES = 10 * 1024 * 1024 * 1024
-ALLOWED_SOFTWARE = (
-    "paper",
-    "purpur",
-    "fabric",
-    "neoforge",
-    "forge",
-    "vanilla",
-    "velocity",
-    "bedrock",
-    "palworld",
-)
+ALLOWED_SOFTWARE = games.ALL_SOFTWARE_IDS
 ALLOWED_LAUNCH_MODES = ("jar", "args_file", "script", "binary", "custom")
 IS_WINDOWS = os.name == "nt"
+
+_PROTECTED_EXTS = (".sh", ".bat", ".cmd", ".jar", ".so", ".dll", ".exe", ".aot")
+_PROTECTED_NAMES = frozenset({
+    "server.jar", "bedrock_server", "bedrock_server.exe", "palserver-linux-shipping",
+    "palserver.exe", "rustdedicated", "terrariaserver", "terrariaserver.bin.x86_64",
+    "tshock.server", "factorio", "cs2", "hytaleserver.jar", "stardewmoddingapi",
+    "user_jvm_args.txt", "steamclient.so", "docker-compose.yml",
+})
+_PROTECTED_PREFIXES = ("libraries/", "linux64/", "pal/binaries/", "game/bin/", "bin/x64/")
 
 
 def _terminate_process_tree(proc: subprocess.Popen[str], force: bool = False) -> None:
@@ -855,7 +860,7 @@ class ServerManager:
                     break
 
     def _metrics_sampler_loop(self) -> None:
-        """Collect per-server CPU, RAM, and player count history every 10 seconds."""
+        """Collect per-server CPU, RAM, live player counts, and poll non-stdout games every 10 seconds."""
         while not self._stop_scheduler.wait(10):
             now_ts = int(time.time())
             with self._guard:
@@ -865,9 +870,42 @@ class ServerManager:
                     proc = rt.proc
                     running = proc is not None and proc.poll() is None
                     pid = proc.pid if running and proc else None
-                    pcount = len(rt.online_players) if running else 0
+                    cur_state = rt.state
                 if not running or not pid:
                     continue
+
+                srv = db.get_server(sid)
+                if srv:
+                    sw = (srv.get("software") or "").lower()
+                    sdir = self.server_dir(sid)
+                    status_info: dict[str, Any] | None = None
+                    if sw == "palworld":
+                        status_info = poll_palworld_rest_status(sdir)
+                    elif games.is_standalone_game(sw):
+                        ad = games.get_adapter(sw)
+                        if ad:
+                            status_info = ad.poll_status(sdir, srv, rt)
+                    if status_info and status_info.get("online"):
+                        became_online = False
+                        with rt.lock:
+                            if isinstance(status_info.get("players"), list):
+                                rt.online_players = set(status_info["players"])
+                            if rt.proc is proc and rt.state == "starting":
+                                rt.state = "online"
+                                became_online = True
+                        if became_online:
+                            rt.append_line(f"[Sanourah] {srv['name']} responded — server is now online!")
+                            db.add_audit_log("system", "server", f"Server '{sid}' finished booting (online)")
+                            webhooks.dispatch_event(
+                                "start",
+                                sid,
+                                srv["name"],
+                                f"Server is now **online** ({srv['software']} {srv['mc_version']}).",
+                                {"Port": str(srv["port"]), "RAM": f"{srv['memory_mb']} MB"},
+                            )
+
+                with rt.lock:
+                    pcount = len(rt.online_players)
                 ram_mb, cpu_pct = runtime_mgr.read_process_stats(pid)
                 with rt.lock:
                     rt.metrics_history.append(
@@ -909,7 +947,7 @@ class ServerManager:
                     try:
                         srv_sw = (self._require_server(sid).get("software") or "").lower()
                         ann_cmd = "broadcast" if srv_sw == "palworld" else "say"
-                        self.send_command(sid, f"{ann_cmd} [Crafty Neko] Scheduled restart in 15 seconds...")
+                        self.send_command(sid, f"{ann_cmd} [Sanourah] Scheduled restart in 15 seconds...")
                         time.sleep(15)
                     except Exception:
                         pass
@@ -1068,7 +1106,7 @@ class ServerManager:
                         is_on = rt.proc is not None and rt.proc.poll() is None and rt.state == "online"
                         empty = len(rt.online_players) == 0
                     if is_on and empty:
-                        slp = self._get_slp_cached(rt, int(srv["port"]), srv.get("software", ""))
+                        slp = self._get_slp_cached(rt, int(srv["port"]), srv.get("software", ""), sdir=self.server_dir(sid))
                         if slp is not None and int(slp.get("online", 0) or 0) > 0:
                             empty = False
                     with rt.lock:
@@ -1077,7 +1115,7 @@ class ServerManager:
                             if rt.empty_since is None:
                                 rt.empty_since = time.time()
                             elif (time.time() - rt.empty_since) >= idle_min * 60:
-                                rt.append_line(f"[Crafty Neko] Idle for {idle_min} min with 0 players — auto-stopping...")
+                                rt.append_line(f"[Sanourah] Idle for {idle_min} min with 0 players — auto-stopping...")
                                 db.add_audit_log("scheduler", "server", f"Auto-stopped idle server '{srv['name']}' after {idle_min} min")
                                 rt.empty_since = None
                                 threading.Thread(
@@ -1108,7 +1146,7 @@ class ServerManager:
                         if rst_due:
                             try:
                                 db.update_server_fields(sid, last_restart_at=db.utc_now_iso())
-                                rt.append_line(f"[Crafty Neko] Scheduled {restart_h}h restart triggered...")
+                                rt.append_line(f"[Sanourah] Scheduled {restart_h}h restart triggered...")
                                 db.add_audit_log("scheduler", "server", f"Scheduled restart ({restart_h}h) for '{srv['name']}'")
 
                                 def _announce_and_restart(target_id: str) -> None:
@@ -1116,12 +1154,12 @@ class ServerManager:
                                     try:
                                         tgt_sw = (self._require_server(target_id).get("software") or "").lower()
                                         ann_cmd = "broadcast" if tgt_sw == "palworld" else "say"
-                                        self.send_command(target_id, f"{ann_cmd} [Crafty Neko] Scheduled server restart in 30 seconds...")
+                                        self.send_command(target_id, f"{ann_cmd} [Sanourah] Scheduled server restart in 30 seconds...")
                                         time.sleep(20)
                                         with tgt_rt.lock:
                                             if tgt_rt.manual_stop:
                                                 return
-                                        self.send_command(target_id, f"{ann_cmd} [Crafty Neko] Server restarting in 10 seconds!")
+                                        self.send_command(target_id, f"{ann_cmd} [Sanourah] Server restarting in 10 seconds!")
                                         time.sleep(10)
                                     except Exception:
                                         pass
@@ -1277,6 +1315,11 @@ class ServerManager:
         sw = srv["software"].lower()
         if sw == "palworld":
             return sdir / "Pal" / "Content" / "Paks" / "~mods", "palworld_mods"
+        if games.is_standalone_game(sw):
+            ad = games.get_adapter(sw)
+            mdir = ad.mods_dir(sdir, srv) if ad else None
+            if mdir is not None:
+                return mdir, f"{sw}_mods"
         if sw in ("paper", "purpur", "velocity"):
             return sdir / "plugins", "plugins"
         if sw in ("fabric", "neoforge", "forge"):
@@ -1294,6 +1337,11 @@ class ServerManager:
         sw = srv["software"].lower()
         if sw == "palworld":
             return True, "palworld_mods"
+        if games.is_standalone_game(sw):
+            ad = games.get_adapter(sw)
+            if ad and ad.capabilities.get("supports_addons") and ad.mods_dir(sdir, srv) is not None:
+                return True, f"{sw}_mods"
+            return False, None
         if sw in ("bedrock", "vanilla"):
             return False, None
         if sw in ("paper", "purpur", "velocity"):
@@ -1367,7 +1415,7 @@ class ServerManager:
                             state = "online"
                             became_online = True
                     if became_online:
-                        rt.append_line("[Crafty Neko] Palworld REST API responded — server is now online!")
+                        rt.append_line("[Sanourah] Palworld REST API responded — server is now online!")
                         db.add_audit_log("system", "server", f"Server '{srv['id']}' finished booting (online)")
                         webhooks.dispatch_event(
                             "start",
@@ -1451,7 +1499,8 @@ class ServerManager:
             raise ValueError(f"Port must be between 1024 and 65535 (and not panel port {panel_port}).")
 
         for existing in db.list_servers():
-            if existing["port"] == port:
+            used_ports = {int(existing["port"])} | set(read_extra_ports(existing).values())
+            if port in used_ports:
                 raise ValueError(f"Port {port} is already assigned to '{existing['name']}'.")
 
         try:
@@ -1463,10 +1512,12 @@ class ServerManager:
             raise ValueError(f"Memory must be between 512 MB and {max_ram} MB.")
 
         sw_hint = str(payload.get("software", "")).lower().strip()
-        if sw_hint not in ("palworld", "auto") and not bool(payload.get("eula_accepted", False)):
+        ad_hint = games.get_adapter(sw_hint)
+        req_eula = ad_hint.requires_eula if ad_hint else (sw_hint not in ("palworld", "auto"))
+        if req_eula and not bool(payload.get("eula_accepted", False)):
             raise ValueError("You must accept the Minecraft EULA to create a server.")
 
-        motd = re.sub(r"[\r\n]+", " ", str(payload.get("motd", f"{name} - Hosted on Crafty Neko"))).strip() or name
+        motd = re.sub(r"[\r\n]+", " ", str(payload.get("motd", f"{name} - Hosted on Sanourah"))).strip() or name
         online_mode = bool(payload.get("online_mode", True))
         return name, port, memory_mb, motd, online_mode
 
@@ -1479,9 +1530,9 @@ class ServerManager:
         installer_name: str = "installer.jar",
     ) -> None:
         inst_path = sdir / installer_name
-        rt.append_line(f"[Crafty Neko] Downloading {installer_name}...")
+        rt.append_line(f"[Sanourah] Downloading {installer_name}...")
         runtime_mgr.download_file(installer_url, inst_path, min_free_after_mb=300)
-        rt.append_line(f"[Crafty Neko] Running {installer_name} --installServer (this takes 20–90s)...")
+        rt.append_line(f"[Sanourah] Running {installer_name} --installServer (this takes 20–90s)...")
         popen_kw: dict[str, Any] = {}
         if not IS_WINDOWS:
             popen_kw["start_new_session"] = True
@@ -1529,7 +1580,7 @@ class ServerManager:
         mc_version: str,
         exact_loader_ver: str = "",
         port: int = 25565,
-        motd: str = "Hosted on Crafty Neko",
+        motd: str = "Hosted on Sanourah",
         online_mode: bool = True,
         server_name: str = "",
         server_id: str = "",
@@ -1542,7 +1593,7 @@ class ServerManager:
             sdk_so = runtime_mgr.ensure_steam_sdk64(log_cb=rt.append_line) if not IS_WINDOWS else None
             os_flag = "windows" if IS_WINDOWS else "linux"
             rt.append_line(
-                "[Crafty Neko] Downloading Palworld Dedicated Server via DepotDownloader (Steam AppID 2394010, ~3.5 GB — please wait)..."
+                "[Sanourah] Downloading Palworld Dedicated Server via DepotDownloader (Steam AppID 2394010, ~3.5 GB — please wait)..."
             )
             env = os.environ.copy()
             env.setdefault("DOTNET_BUNDLE_EXTRACT_BASE_DIR", str(runtime_mgr.TMP_DIR / "dotnet_bundle"))
@@ -1616,10 +1667,10 @@ class ServerManager:
             url, jv = mc_api.resolve_server_download("bedrock", mc_version)
             TMP_DIR.mkdir(parents=True, exist_ok=True)
             bzip = TMP_DIR / f"bds-{secrets.token_hex(4)}.zip"
-            rt.append_line(f"[Crafty Neko] Downloading official Bedrock Dedicated Server ({mc_version})...")
+            rt.append_line(f"[Sanourah] Downloading official Bedrock Dedicated Server ({mc_version})...")
             try:
                 runtime_mgr.download_file(url, bzip, min_free_after_mb=400)
-                rt.append_line("[Crafty Neko] Extracting Bedrock server files...")
+                rt.append_line("[Sanourah] Extracting Bedrock server files...")
                 _safe_extract_zip(bzip, sdir, flatten_single_root=False)
             finally:
                 bzip.unlink(missing_ok=True)
@@ -1632,9 +1683,9 @@ class ServerManager:
             pfile = sdir / "server.properties"
             if not pfile.is_file():
                 pfile.write_text(
-                    f"server-name={motd or 'Crafty Neko Bedrock'}\n"
+                    f"server-name={motd or 'Sanourah Bedrock'}\n"
                     "gamemode=survival\ndifficulty=normal\nallow-cheats=false\n"
-                    "max-players=10\nonline-mode=true\nview-distance=16\n"
+                    f"max-players=10\nonline-mode={'true' if online_mode else 'false'}\nview-distance=16\n"
                     f"server-port={port}\nserver-portv6={port + 1}\n"
                     "level-name=Bedrock level\n",
                     encoding="utf-8",
@@ -1646,12 +1697,12 @@ class ServerManager:
         if sw == "velocity":
             url, jv = mc_api.resolve_server_download("velocity", mc_version)
             runtime_mgr.ensure_java(jv)
-            rt.append_line(f"[Crafty Neko] Downloading Velocity proxy {mc_version} server.jar...")
+            rt.append_line(f"[Sanourah] Downloading Velocity proxy {mc_version} server.jar...")
             runtime_mgr.download_file(url, sdir / "server.jar", min_free_after_mb=250)
             (sdir / "plugins").mkdir(exist_ok=True)
             vcfg = sdir / "velocity.toml"
             if not vcfg.is_file():
-                safe_motd = (motd or "Crafty Neko Velocity Network").replace('"', "'")
+                safe_motd = (motd or "Sanourah Velocity Network").replace('"', "'")
                 vcfg.write_text(
                     'config-version = "2.7"\n'
                     f'bind = "0.0.0.0:{port}"\n'
@@ -1696,14 +1747,14 @@ class ServerManager:
                 mc_version, exact_loader_ver or None
             )
             runtime_mgr.ensure_java(jv)
-            rt.append_line(f"[Crafty Neko] Downloading Fabric server JAR ({l_ver})...")
+            rt.append_line(f"[Sanourah] Downloading Fabric server JAR ({l_ver})...")
             runtime_mgr.download_file(url, sdir / "server.jar", min_free_after_mb=250)
             return "jar", "server.jar", l_ver, jv
 
         # paper, purpur, or vanilla
         url, jv = mc_api.resolve_server_download(sw, mc_version)
         runtime_mgr.ensure_java(jv)
-        rt.append_line(f"[Crafty Neko] Downloading {sw} {mc_version} server.jar...")
+        rt.append_line(f"[Sanourah] Downloading {sw} {mc_version} server.jar...")
         runtime_mgr.download_file(url, sdir / "server.jar", min_free_after_mb=250)
         return "jar", "server.jar", "", jv
 
@@ -1712,6 +1763,87 @@ class ServerManager:
         software = str(payload.get("software", "")).lower().strip()
         if software not in ALLOWED_SOFTWARE:
             raise ValueError(f"Software must be one of: {', '.join(ALLOWED_SOFTWARE)}.")
+
+        if games.is_standalone_game(software):
+            ad = games.get_adapter(software)
+            assert ad is not None
+            pre = ad.preflight_check()
+            if pre["blockers"]:
+                raise ValueError(" ".join(pre["blockers"]))
+            runtime_mgr.require_free_disk_mb(max(450, ad.min_disk_mb))
+            game_cfg = dict(payload.get("game_config") or {})
+            if payload.get("variant") and "variant" not in game_cfg:
+                game_cfg["variant"] = str(payload["variant"])
+            for f in ad.extra_fields:
+                fk = f["key"]
+                if fk in payload and fk not in game_cfg:
+                    game_cfg[fk] = payload[fk]
+            extra_ports: dict[str, int] = {}
+            used_all = {int(s["port"]) for s in db.list_servers()} | {port}
+            for ep in ad.extra_ports:
+                cand = port + int(ep.get("offset") or 1)
+                while cand in used_all or cand > 65535:
+                    cand = cand + 1 if cand < 65535 else 1025
+                extra_ports[ep["key"]] = cand
+                used_all.add(cand)
+
+            mc_version = str(payload.get("mc_version") or game_cfg.get("variant") or "latest").strip()
+            java_major = 25 if software == "hytale" else 0
+            server_id = f"{_slugify(name)}-{secrets.token_hex(3)}"
+            sdir = self.server_dir(server_id)
+            sdir.mkdir(parents=True, exist_ok=True)
+            safe_persist_cfg = {k: v for k, v in game_cfg.items() if "password" not in k.lower() or k == "rcon_password"}
+            record = {
+                "id": server_id,
+                "name": name,
+                "game_id": ad.id,
+                "software": software,
+                "mc_version": mc_version,
+                "port": port,
+                "extra_ports_json": json.dumps(extra_ports),
+                "game_config_json": json.dumps(safe_persist_cfg),
+                "memory_mb": memory_mb,
+                "java_major": java_major,
+                "install_state": "installing",
+                "install_error": None,
+                "created_at": db.utc_now_iso(),
+                "loader_version": "",
+                "launch_mode": "binary",
+                "launch_target": software,
+                "jvm_args": "",
+                "auto_restart": 0,
+            }
+            db.insert_server(record)
+            db.add_audit_log(actor, "server", f"Created {ad.name} server '{name}' on :{port}")
+            rt = self._rt(server_id)
+            rt.append_line(f"[Sanourah] Installing {ad.name} ({mc_version})...")
+
+            def _standalone_worker() -> None:
+                try:
+                    res = ad.install(sdir, record, game_cfg, rt.append_line)
+                    upd: dict[str, Any] = {
+                        "launch_mode": res.get("launch_mode", "binary"),
+                        "launch_target": res.get("launch_target", software),
+                        "mc_version": str(res.get("version") or mc_version),
+                        "install_state": "ready",
+                        "install_error": None,
+                    }
+                    if "java_major" in res:
+                        upd["java_major"] = int(res["java_major"])
+                    if isinstance(res.get("game_cfg"), dict):
+                        upd["game_config_json"] = json.dumps(res["game_cfg"])
+                    if isinstance(res.get("extra_ports"), dict):
+                        upd["extra_ports_json"] = json.dumps(res["extra_ports"])
+                    db.update_server_fields(server_id, **upd)
+                    runtime_mgr.invalidate_size_cache(sdir)
+                    rt.append_line(f"[Sanourah] {ad.name} server files installed and ready!")
+                except Exception as exc:
+                    db.update_server_install(server_id, "error", str(exc))
+                    rt.append_line(f"[Sanourah] Install failed: {exc}")
+
+            threading.Thread(target=_standalone_worker, daemon=True).start()
+            return self.get_server(server_id)
+
         mc_version = str(payload.get("mc_version", "")).strip()
         if software == "palworld" and not mc_version:
             mc_version = "latest"
@@ -1753,6 +1885,7 @@ class ServerManager:
         record = {
             "id": server_id,
             "name": name,
+            "game_id": "palworld" if software == "palworld" else "minecraft",
             "software": software,
             "mc_version": mc_version,
             "port": port,
@@ -1775,7 +1908,7 @@ class ServerManager:
         )
         rt = self._rt(server_id)
         rt.append_line(
-            f"[Crafty Neko] Creating {software} {mc_version} server "
+            f"[Sanourah] Creating {software} {mc_version} server "
             f"({'Native Binary' if java_major == 0 else f'Java {java_major}'})..."
         )
 
@@ -1802,10 +1935,10 @@ class ServerManager:
                     install_error=None,
                 )
                 runtime_mgr.invalidate_size_cache(sdir)
-                rt.append_line("[Crafty Neko] Server files installed and ready!")
+                rt.append_line("[Sanourah] Server files installed and ready!")
             except Exception as exc:
                 db.update_server_install(server_id, "error", str(exc))
-                rt.append_line(f"[Crafty Neko] Install failed: {exc}")
+                rt.append_line(f"[Sanourah] Install failed: {exc}")
 
         threading.Thread(target=_worker, daemon=True).start()
         return self.get_server(server_id)
@@ -1855,7 +1988,7 @@ class ServerManager:
                 install_error=None,
             )
             db.add_audit_log(actor, "server", f"Reinstalling '{srv['name']}' as {sw} {ver}")
-            rt.append_line(f"[Crafty Neko] Installing/updating server software to {sw} {ver} (worlds preserved)...")
+            rt.append_line(f"[Sanourah] Installing/updating server software to {sw} {ver} (worlds preserved)...")
 
             def _worker() -> None:
                 try:
@@ -1882,10 +2015,10 @@ class ServerManager:
                     )
                     runtime_mgr.invalidate_size_cache(sdir)
                     rt_lbl = "Native Binary" if jv == 0 else f"Java {jv}"
-                    rt.append_line(f"[Crafty Neko] Updated to {sw} {ver} ({rt_lbl}) and ready!")
+                    rt.append_line(f"[Sanourah] Updated to {sw} {ver} ({rt_lbl}) and ready!")
                 except Exception as exc:
                     db.update_server_install(server_id, "error", str(exc))
-                    rt.append_line(f"[Crafty Neko] Update/reinstall failed: {exc}")
+                    rt.append_line(f"[Sanourah] Update/reinstall failed: {exc}")
                 finally:
                     with rt.lock:
                         rt.maintenance_in_progress = False
@@ -1984,7 +2117,7 @@ class ServerManager:
             loader_ver = deps["fabric-loader"]
 
         rt.append_line(
-            f"[Crafty Neko] Installing Modrinth pack ({software} {loader_ver} on MC {mc_version})..."
+            f"[Sanourah] Installing Modrinth pack ({software} {loader_ver} on MC {mc_version})..."
         )
         lmode, ltarget, resolved_lver, jv = self._install_loader_in_dir(
             rt, sdir, software, mc_version, exact_loader_ver=loader_ver
@@ -2007,7 +2140,7 @@ class ServerManager:
         if len(files) > 2500:
             raise RuntimeError("Modrinth modpack exceeds maximum allowed file count (2500).")
         total = len(files)
-        rt.append_line(f"[Crafty Neko] Downloading {total} modpack files...")
+        rt.append_line(f"[Sanourah] Downloading {total} modpack files...")
         sdir_resolved = sdir.resolve()
 
         def _dl_one(entry: dict[str, Any]) -> None:
@@ -2041,9 +2174,9 @@ class ServerManager:
                 fut.result()
                 done_count += 1
                 if done_count % 15 == 0 or done_count == total:
-                    rt.append_line(f"[Crafty Neko] Downloaded {done_count}/{total} files...")
+                    rt.append_line(f"[Sanourah] Downloaded {done_count}/{total} files...")
 
-        rt.append_line("[Crafty Neko] Extracting pack overrides...")
+        rt.append_line("[Sanourah] Extracting pack overrides...")
         _safe_extract_zip(mrpack_path, sdir, flatten_single_root=False, subpath_prefix="overrides")
         _safe_extract_zip(mrpack_path, sdir, flatten_single_root=False, subpath_prefix="server-overrides")
         (sdir / "eula.txt").write_text("eula=true\n", encoding="utf-8")
@@ -2057,7 +2190,7 @@ class ServerManager:
         db.update_server_fields(server_id, **upd_fields)
         runtime_mgr.invalidate_size_cache(sdir)
         if mark_ready:
-            rt.append_line("[Crafty Neko] Modrinth modpack installed and ready!")
+            rt.append_line("[Sanourah] Modrinth modpack installed and ready!")
 
     def _install_cf_manifest_from_zip(
         self,
@@ -2100,7 +2233,7 @@ class ServerManager:
             loader_ver = primary_loader[len("fabric-"):]
 
         rt.append_line(
-            f"[Crafty Neko] Installing CurseForge manifest ({software} {loader_ver} on MC {mc_version})..."
+            f"[Sanourah] Installing CurseForge manifest ({software} {loader_ver} on MC {mc_version})..."
         )
         lmode, ltarget, resolved_lver, jv = self._install_loader_in_dir(
             rt, sdir, software, mc_version, exact_loader_ver=loader_ver
@@ -2124,7 +2257,7 @@ class ServerManager:
         if len(cf_files) > 2500:
             raise RuntimeError("CurseForge modpack exceeds maximum allowed file count (2500).")
         total = len(cf_files)
-        rt.append_line(f"[Crafty Neko] Resolving and downloading {total} CurseForge mods...")
+        rt.append_line(f"[Sanourah] Resolving and downloading {total} CurseForge mods...")
         restricted: list[str] = []
         restricted_lock = threading.Lock()
 
@@ -2147,11 +2280,11 @@ class ServerManager:
                 fut.result()
                 done_count += 1
                 if done_count % 15 == 0 or done_count == total:
-                    rt.append_line(f"[Crafty Neko] Processed {done_count}/{total} mods...")
+                    rt.append_line(f"[Sanourah] Processed {done_count}/{total} mods...")
 
         if restricted:
             rt.append_line(
-                "[Crafty Neko] Note: These mods blocked third-party API downloads on CurseForge; upload them manually to mods/ if needed: "
+                "[Sanourah] Note: These mods blocked third-party API downloads on CurseForge; upload them manually to mods/ if needed: "
                 + ", ".join(restricted[:10])
                 + ("..." if len(restricted) > 10 else "")
             )
@@ -2166,7 +2299,7 @@ class ServerManager:
         db.update_server_fields(server_id, **upd_fields)
         runtime_mgr.invalidate_size_cache(sdir)
         if mark_ready:
-            rt.append_line("[Crafty Neko] CurseForge modpack installed and ready!")
+            rt.append_line("[Sanourah] CurseForge modpack installed and ready!")
 
     def create_from_modrinth_pack(
         self, payload: dict[str, Any], actor: str = "panel"
@@ -2214,7 +2347,7 @@ class ServerManager:
         db.insert_server(record)
         db.add_audit_log(actor, "server", f"Imported Modrinth pack '{record['name']}' on :{record['port']}")
         rt = self._rt(server_id)
-        rt.append_line(f"[Crafty Neko] Downloading Modrinth modpack ({chosen['filename']})...")
+        rt.append_line(f"[Sanourah] Downloading Modrinth modpack ({chosen['filename']})...")
 
         def _worker() -> None:
             tmp_pack = TMP_DIR / f"{server_id}.mrpack"
@@ -2225,7 +2358,7 @@ class ServerManager:
                 )
             except Exception as exc:
                 db.update_server_install(server_id, "error", str(exc))
-                rt.append_line(f"[Crafty Neko] Modpack install failed: {exc}")
+                rt.append_line(f"[Sanourah] Modpack install failed: {exc}")
             finally:
                 tmp_pack.unlink(missing_ok=True)
 
@@ -2300,7 +2433,7 @@ class ServerManager:
         db.add_audit_log(actor, "server", f"Imported CurseForge pack '{record['name']}' on :{record['port']}")
         rt = self._rt(server_id)
         rt.append_line(
-            f"[Crafty Neko] Downloading CurseForge {'Server Pack' if is_server_pack else 'Modpack'} ({target_info.get('fileName')})..."
+            f"[Sanourah] Downloading CurseForge {'Server Pack' if is_server_pack else 'Modpack'} ({target_info.get('fileName')})..."
         )
 
         def _worker() -> None:
@@ -2324,7 +2457,7 @@ class ServerManager:
                         )
             except Exception as exc:
                 db.update_server_install(server_id, "error", str(exc))
-                rt.append_line(f"[Crafty Neko] CurseForge install failed: {exc}")
+                rt.append_line(f"[Sanourah] CurseForge install failed: {exc}")
             finally:
                 tmp_zip.unlink(missing_ok=True)
 
@@ -2383,7 +2516,7 @@ class ServerManager:
 
         if has_pal_tree and det_sw in (None, "palworld"):
             if not (sdir / pal_bin_rel).is_file():
-                rt.append_line("[Crafty Neko] Palworld binaries missing from imported save — installing dedicated server files via DepotDownloader...")
+                rt.append_line("[Sanourah] Palworld binaries missing from imported save — installing dedicated server files via DepotDownloader...")
                 runtime_mgr.require_free_disk_mb(4500)
                 lmode, ltarget, lver, _ = self._install_loader_in_dir(
                     rt,
@@ -2432,7 +2565,7 @@ class ServerManager:
             db.update_server_fields(server_id, **upd_fields)
             runtime_mgr.invalidate_size_cache(sdir)
             if mark_ready:
-                rt.append_line(f"[Crafty Neko] Palworld imported and ready! Launch target: {lmode} -> {ltarget}")
+                rt.append_line(f"[Sanourah] Palworld imported and ready! Launch target: {lmode} -> {ltarget}")
             return
 
         if det_sw != "bedrock":
@@ -2457,7 +2590,7 @@ class ServerManager:
         if mark_ready:
             rt_lbl = "Native Binary" if final_jv == 0 else f"Java {final_jv}"
             rt.append_line(
-                f"[Crafty Neko] Ready! Launch target: {lmode} -> {ltarget} ({rt_lbl})"
+                f"[Sanourah] Ready! Launch target: {lmode} -> {ltarget} ({rt_lbl})"
             )
 
     def _finish_server_pack_zip(
@@ -2475,9 +2608,9 @@ class ServerManager:
         name: str = "",
         software_hint: str = "auto",
     ) -> None:
-        rt.append_line("[Crafty Neko] Extracting server pack archive...")
+        rt.append_line("[Sanourah] Extracting server pack archive...")
         count = _safe_extract_zip(zip_path, sdir, flatten_single_root=True)
-        rt.append_line(f"[Crafty Neko] Extracted {count} files.")
+        rt.append_line(f"[Sanourah] Extracted {count} files.")
         self._finalize_imported_server(
             server_id,
             rt,
@@ -2541,7 +2674,7 @@ class ServerManager:
         db.insert_server(record)
         db.add_audit_log(actor, "server", f"Imported server '{record['name']}' from '{raw_name}' on :{record['port']}")
         rt = self._rt(server_id)
-        rt.append_line(f"[Crafty Neko] Importing '{raw_name}'...")
+        rt.append_line(f"[Sanourah] Importing '{raw_name}'...")
 
         def _worker() -> None:
             work_file = local_file_path
@@ -2558,7 +2691,7 @@ class ServerManager:
                         ext = ".zip"
                     work_file = TMP_DIR / f"import-{server_id}{ext}"
                     cleanup_work = True
-                    rt.append_line(f"[Crafty Neko] Downloading from {source_url}...")
+                    rt.append_line(f"[Sanourah] Downloading from {source_url}...")
                     runtime_mgr.download_file(source_url.strip(), work_file, min_free_after_mb=350)
 
                 is_tar = low_name.endswith((".tar.gz", ".tgz")) or tarfile.is_tarfile(str(work_file))
@@ -2581,11 +2714,11 @@ class ServerManager:
                         install_error=None,
                     )
                     runtime_mgr.invalidate_size_cache(sdir)
-                    rt.append_line("[Crafty Neko] Imported server.jar and ready!")
+                    rt.append_line("[Sanourah] Imported server.jar and ready!")
                 elif is_tar:
-                    rt.append_line("[Crafty Neko] Extracting .tar.gz/.tgz server archive...")
+                    rt.append_line("[Sanourah] Extracting .tar.gz/.tgz server archive...")
                     count = _safe_extract_tar(work_file, sdir, flatten_single_root=True)
-                    rt.append_line(f"[Crafty Neko] Extracted {count} files.")
+                    rt.append_line(f"[Sanourah] Extracted {count} files.")
                     self._finalize_imported_server(
                         server_id, rt, sdir, "custom", java_major, port, motd, online_mode,
                         name=name, software_hint=software_hint,
@@ -2614,7 +2747,7 @@ class ServerManager:
                         )
             except Exception as exc:
                 db.update_server_install(server_id, "error", str(exc))
-                rt.append_line(f"[Crafty Neko] Import failed: {exc}")
+                rt.append_line(f"[Sanourah] Import failed: {exc}")
             finally:
                 if cleanup_work and work_file and work_file.exists():
                     work_file.unlink(missing_ok=True)
@@ -2636,14 +2769,20 @@ class ServerManager:
         if not src.is_dir():
             raise FileNotFoundError(f"Directory not found: {raw_src}")
 
-        blocked_roots = {
-            Path("/"), Path("/bin"), Path("/boot"), Path("/dev"), Path("/etc"),
+        blocked_prefixes = (
+            Path("/bin"), Path("/boot"), Path("/dev"), Path("/etc"),
             Path("/lib"), Path("/lib64"), Path("/proc"), Path("/run"), Path("/sbin"),
-            Path("/sys"), Path("/usr"), Path("/var"), BASE_DIR.resolve(),
-            SERVERS_DIR.resolve(), BACKUPS_DIR.resolve(),
-        }
-        if src in blocked_roots or SERVERS_DIR.resolve() in src.parents or src in SERVERS_DIR.resolve().parents:
-            raise PermissionError("Refusing to import a protected system or panel root directory.")
+            Path("/sys"), Path("/usr"), Path("/var"),
+            (Path.home() / ".ssh").resolve(),
+            BASE_DIR.resolve(),
+            SERVERS_DIR.resolve(),
+            BACKUPS_DIR.resolve(),
+        )
+        if src == Path("/"):
+            raise PermissionError("Refusing to import filesystem root.")
+        for bp in blocked_prefixes:
+            if src == bp or str(src).startswith(str(bp).rstrip("/") + os.sep) or bp in src.parents or src in bp.parents:
+                raise PermissionError("Refusing to import a protected system or panel directory.")
 
         # Validate common fields; default eula_accepted=True when importing Palworld or local folders
         local_payload = {**payload}
@@ -2695,7 +2834,7 @@ class ServerManager:
         db.insert_server(record)
         db.add_audit_log(actor, "server", f"Imported local folder '{src}' as '{record['name']}' on :{record['port']}")
         rt = self._rt(server_id)
-        rt.append_line(f"[Crafty Neko] Copying {file_count} files ({round(total_bytes / (1024 * 1024), 1)} MB) from '{src}'...")
+        rt.append_line(f"[Sanourah] Copying {file_count} files ({round(total_bytes / (1024 * 1024), 1)} MB) from '{src}'...")
 
         def _worker() -> None:
             try:
@@ -2725,7 +2864,7 @@ class ServerManager:
                 )
             except Exception as exc:
                 db.update_server_install(server_id, "error", str(exc))
-                rt.append_line(f"[Crafty Neko] Folder import failed: {exc}")
+                rt.append_line(f"[Sanourah] Folder import failed: {exc}")
 
         threading.Thread(target=_worker, daemon=True).start()
         return self.get_server(server_id)
@@ -2839,6 +2978,18 @@ class ServerManager:
                 raise ValueError("Scheduled restart must be 0 to 168 hours.")
             updates["restart_interval_hours"] = rh
 
+        if "cpu_quota_pct" in payload:
+            cq = int(payload["cpu_quota_pct"] or 0)
+            if cq < 0 or cq > 1600:
+                raise ValueError("CPU quota must be 0 (unlimited) to 1600%.")
+            updates["cpu_quota_pct"] = cq
+
+        if "mem_limit_mb" in payload:
+            ml = int(payload["mem_limit_mb"] or 0)
+            if ml < 0 or ml > 262144:
+                raise ValueError("Memory cgroup limit must be 0 (unlimited) to 262144 MB.")
+            updates["mem_limit_mb"] = ml
+
         db.update_server_fields(server_id, **updates)
         db.add_audit_log(actor, "server", f"Updated config for '{srv['name']}'")
         return self.get_server(server_id)
@@ -2945,7 +3096,15 @@ class ServerManager:
             extra_args = shlex.split(srv.get("jvm_args") or "")
             env = os.environ.copy()
 
-            if lmode == "binary":
+            if games.is_standalone_game(sw_cur):
+                ad = games.get_adapter(sw_cur)
+                assert ad is not None
+                cmd, extra_env = ad.build_launch(sdir, srv, read_game_cfg(srv))
+                if extra_args:
+                    cmd.extend(extra_args)
+                env.update(extra_env)
+                rt.append_line(f"[Sanourah] Starting {ad.name} server on :{port}...")
+            elif lmode == "binary":
                 bin_file = self._assert_inside_server_dir(sdir, ltarget)
                 if not bin_file.is_file():
                     raise RuntimeError(f"Server binary not found: {ltarget}")
@@ -2962,7 +3121,7 @@ class ServerManager:
                         if env.get("LD_LIBRARY_PATH"):
                             ld_parts.append(env["LD_LIBRARY_PATH"])
                         env["LD_LIBRARY_PATH"] = os.pathsep.join(ld_parts)
-                        rt.append_line(f"[Crafty Neko] Starting Palworld Dedicated Server on UDP :{port}...")
+                        rt.append_line(f"[Sanourah] Starting Palworld Dedicated Server on UDP :{port}...")
                         cmd = [
                             str(bin_file),
                             "Pal",
@@ -2973,7 +3132,7 @@ class ServerManager:
                             *extra_args,
                         ]
                     else:
-                        rt.append_line(f"[Crafty Neko] Starting Palworld Dedicated Server on UDP :{port}...")
+                        rt.append_line(f"[Sanourah] Starting Palworld Dedicated Server on UDP :{port}...")
                         cmd = [
                             str(bin_file),
                             f"-port={port}",
@@ -2986,11 +3145,11 @@ class ServerManager:
                     if not IS_WINDOWS:
                         old_ld = env.get("LD_LIBRARY_PATH", "")
                         env["LD_LIBRARY_PATH"] = f"{sdir}{os.pathsep}{old_ld}" if old_ld else str(sdir)
-                    rt.append_line(f"[Crafty Neko] Starting native server binary ({ltarget})...")
+                    rt.append_line(f"[Sanourah] Starting native server binary ({ltarget})...")
                     cmd = [str(bin_file), *extra_args]
             else:
                 # Ensure Java OUTSIDE rt.lock so dashboard telemetry never freezes during a JRE download!
-                rt.append_line(f"[Crafty Neko] Checking Java {srv['java_major']} runtime...")
+                rt.append_line(f"[Sanourah] Checking Java {srv['java_major']} runtime...")
                 java_bin = runtime_mgr.ensure_java(int(srv["java_major"]))
 
                 has_custom_gc = any(a.startswith("-XX:+Use") and a.endswith("GC") for a in extra_args)
@@ -3066,6 +3225,17 @@ class ServerManager:
                     if srv.get("software") != "velocity":
                         cmd.append("nogui")
 
+            cpu_q = int(srv.get("cpu_quota_pct") or 0)
+            mem_lim = int(srv.get("mem_limit_mb") or 0)
+            if (cpu_q > 0 or mem_lim > 0) and runtime_mgr.has_systemd_user_cgroups():
+                cg_cmd = ["systemd-run", "--user", "--scope", "--quiet"]
+                if cpu_q > 0:
+                    cg_cmd.extend(["-p", f"CPUQuota={cpu_q}%"])
+                if mem_lim > 0:
+                    cg_cmd.extend(["-p", f"MemoryMax={mem_lim}M"])
+                cg_cmd.append("--")
+                cmd = cg_cmd + cmd
+
             popen_kw: dict[str, Any] = {}
             if not IS_WINDOWS:
                 popen_kw["start_new_session"] = True
@@ -3078,7 +3248,7 @@ class ServerManager:
                     rt.starting_in_progress = False
                     return self.get_server(server_id)
                 rt.append_line(
-                    f"[Crafty Neko] Starting {srv['name']} ({srv['software']} {srv['mc_version']}) "
+                    f"[Sanourah] Starting {srv['name']} ({srv['software']} {srv['mc_version']}) "
                     f"via {lmode} ({ltarget}) on port {srv['port']}..."
                 )
                 proc = subprocess.Popen(
@@ -3176,7 +3346,7 @@ class ServerManager:
                             {"Online Players": str(pcount)},
                         )
         except Exception as exc:
-            rt.append_line(f"[Crafty Neko] Console reader error: {exc}")
+            rt.append_line(f"[Sanourah] Console reader error: {exc}")
         finally:
             rc = proc.wait()
             runtime_mgr.forget_process_cpu(proc.pid)
@@ -3191,7 +3361,7 @@ class ServerManager:
                     manual = rt.manual_stop
                 else:
                     manual = True
-            rt.append_line(f"[Crafty Neko] Server process exited (code {rc}).")
+            rt.append_line(f"[Sanourah] Server process exited (code {rc}).")
             srv = db.get_server(server_id)
             if rc != 0 and not manual:
                 db.add_audit_log("system", "crash", f"Server '{server_id}' exited unexpectedly (code {rc})")
@@ -3220,16 +3390,16 @@ class ServerManager:
                             rt.crash_timestamps.append(now)
                             should_restart = True
                         else:
-                            rt.append_line("[Crafty Neko] Auto-restart paused: 3 crashes within 5 minutes.")
+                            rt.append_line("[Sanourah] Auto-restart paused: 3 crashes within 5 minutes.")
 
             if should_restart:
-                rt.append_line("[Crafty Neko] Crash detected — auto-restarting in 5 seconds...")
+                rt.append_line("[Sanourah] Crash detected — auto-restarting in 5 seconds...")
                 time.sleep(5)
                 if not rt.manual_stop:
                     try:
                         self.start_server(server_id, actor="auto-restart")
                     except Exception as exc:
-                        rt.append_line(f"[Crafty Neko] Auto-restart failed: {exc}")
+                        rt.append_line(f"[Sanourah] Auto-restart failed: {exc}")
 
     def _resolve_palworld_userid(
         self, rest_port: int, admin_pw: str, target: str
@@ -3366,7 +3536,7 @@ class ServerManager:
             return
 
         rt.append_line(
-            "[Crafty Neko] Palworld uses HTTP REST commands (not stdin). Try: "
+            "[Sanourah] Palworld uses HTTP REST commands (not stdin). Try: "
             "info, players, metrics, settings, save, broadcast <msg>, kick <user>, ban <user>, unban <userId>, shutdown [sec] [msg], doexit, help"
         )
 
@@ -3378,18 +3548,29 @@ class ServerManager:
         if not cmd:
             return
         rt = self._rt(server_id)
+        sw = (srv.get("software") or "").lower()
         with rt.lock:
             proc = rt.proc
             if proc is None or proc.poll() is not None:
                 raise RuntimeError("Server is not running.")
             rt.append_line(f"> {cmd}")
-            if (srv.get("software") or "").lower() != "palworld":
+            if sw != "palworld" and not games.is_standalone_game(sw):
                 if proc.stdin is None:
                     raise RuntimeError("Server stdin is not available.")
                 proc.stdin.write(cmd + "\n")
                 proc.stdin.flush()
                 return
-        self._run_palworld_command(server_id, rt, cmd)
+        if sw == "palworld":
+            self._run_palworld_command(server_id, rt, cmd)
+            return
+        ad = games.get_adapter(sw)
+        mode = ad.send_command(self.server_dir(server_id), srv, rt, cmd) if ad else "stdin"
+        if mode == "stdin":
+            with rt.lock:
+                if proc.stdin is None:
+                    raise RuntimeError("Server stdin is not available.")
+                proc.stdin.write(cmd + "\n")
+                proc.stdin.flush()
 
     def stop_server(
         self, server_id: str, wait_timeout: float = 0.0, actor: str = "panel"
@@ -3407,10 +3588,21 @@ class ServerManager:
                 return self.get_server(server_id)
             rt.state = "stopping"
             if sw == "palworld":
-                rt.append_line("[Crafty Neko] Saving world & requesting Palworld REST shutdown...")
+                rt.append_line("[Sanourah] Saving world & requesting Palworld REST shutdown...")
+            elif games.is_standalone_game(sw):
+                ad = games.get_adapter(sw)
+                stop_cmd = ad.stop_command(self.server_dir(server_id), srv) if ad else "stop"
+                rt.append_line(f"[Sanourah] Sending graceful '{stop_cmd}' command...")
+                try:
+                    mode = ad.send_command(self.server_dir(server_id), srv, rt, stop_cmd) if ad else "stdin"
+                    if mode == "stdin" and proc.stdin:
+                        proc.stdin.write(stop_cmd + "\n")
+                        proc.stdin.flush()
+                except Exception:
+                    pass
             else:
                 stop_cmd = "shutdown" if sw == "velocity" else "stop"
-                rt.append_line(f"[Crafty Neko] Sending graceful '{stop_cmd}' command...")
+                rt.append_line(f"[Sanourah] Sending graceful '{stop_cmd}' command...")
                 try:
                     if proc.stdin:
                         proc.stdin.write(stop_cmd + "\n")
@@ -3442,12 +3634,12 @@ class ServerManager:
             try:
                 proc.wait(timeout=25)
             except subprocess.TimeoutExpired:
-                rt.append_line("[Crafty Neko] Graceful stop timed out; sending SIGTERM to process tree...")
+                rt.append_line("[Sanourah] Graceful stop timed out; sending SIGTERM to process tree...")
                 _terminate_process_tree(proc, force=False)
                 try:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
-                    rt.append_line("[Crafty Neko] Force-killing unresponsive process tree...")
+                    rt.append_line("[Sanourah] Force-killing unresponsive process tree...")
                     _terminate_process_tree(proc, force=True)
 
         t = threading.Thread(target=_stopper, daemon=True)
@@ -3464,7 +3656,7 @@ class ServerManager:
             rt.manual_stop = True
             proc = rt.proc
             if proc is not None and proc.poll() is None:
-                rt.append_line("[Crafty Neko] Sending force-kill (SIGKILL) to process tree...")
+                rt.append_line("[Sanourah] Sending force-kill (SIGKILL) to process tree...")
                 _terminate_process_tree(proc, force=True)
         db.add_audit_log(actor, "server", f"Force-killed server '{srv['name']}'")
         return self.get_server(server_id)
@@ -3482,12 +3674,12 @@ class ServerManager:
             with rt.lock:
                 still_running = rt.proc is not None and rt.proc.poll() is None
             if still_running:
-                rt.append_line("[Crafty Neko] Restart aborted: previous process did not exit in time.")
+                rt.append_line("[Sanourah] Restart aborted: previous process did not exit in time.")
                 return
             try:
                 self.start_server(server_id, actor=actor)
             except Exception as exc:
-                rt.append_line(f"[Crafty Neko] Restart failed: {exc}")
+                rt.append_line(f"[Sanourah] Restart failed: {exc}")
 
         threading.Thread(target=_restarter, daemon=True).start()
         return self.get_server(server_id)
@@ -3626,7 +3818,7 @@ class ServerManager:
                 tail = raw_lines[-160:]
                 if tail:
                     rt._seq += 1
-                    rt.console.append((rt._seq, f"[Crafty Neko] Showing tail of {rel_display} from last session:"))
+                    rt.console.append((rt._seq, f"[Sanourah] Showing tail of {rel_display} from last session:"))
                     for ln in tail:
                         rt._seq += 1
                         rt.console.append((rt._seq, ln))
@@ -3680,7 +3872,20 @@ class ServerManager:
     def read_properties(self, server_id: str) -> dict[str, Any]:
         srv = self._require_server(server_id)
         sdir = self.server_dir(server_id)
-        if (srv.get("software") or "").lower() == "palworld":
+        sw = (srv.get("software") or "").lower()
+        if games.is_standalone_game(sw):
+            ad = games.get_adapter(sw)
+            if ad:
+                cfg_res = ad.read_config(sdir, srv)
+                return {
+                    "raw": json.dumps(cfg_res.get("values") or {}, indent=2),
+                    "properties": cfg_res.get("values") or {},
+                    "fields": cfg_res.get("fields") or [],
+                    "file": cfg_res.get("file") or "",
+                    "software": sw,
+                    "format": cfg_res.get("format") or "json",
+                }
+        if sw == "palworld":
             ini_path = _palworld_ini_path(sdir)
             if ini_path.is_symlink():
                 raise PermissionError("PalWorldSettings.ini cannot be a symlink.")
@@ -3710,16 +3915,26 @@ class ServerManager:
         return {"raw": raw, "properties": parsed, "file": "server.properties", "software": srv.get("software", "")}
 
     def write_properties(
-        self, server_id: str, payload: dict[str, Any], actor: str = "panel"
+        self, server_id: str, payload: dict[str, Any], actor: str = "panel", is_admin: bool = True
     ) -> dict[str, Any]:
         srv = self._require_server(server_id)
         sdir = self.server_dir(server_id)
-        if (srv.get("software") or "").lower() == "palworld":
+        sw = (srv.get("software") or "").lower()
+        if games.is_standalone_game(sw):
+            ad = games.get_adapter(sw)
+            if ad:
+                updates = payload.get("properties") if isinstance(payload.get("properties"), dict) else payload
+                ad.write_config(sdir, srv, dict(updates))
+                db.add_audit_log(actor, "server", f"Updated {ad.name} configuration for '{srv['name']}'")
+                return self.read_properties(server_id)
+        if sw == "palworld":
             ini_path = _palworld_ini_path(sdir)
             if ini_path.is_symlink():
                 raise PermissionError("PalWorldSettings.ini cannot be a symlink.")
             ini_path.parent.mkdir(parents=True, exist_ok=True)
             if "raw" in payload and isinstance(payload["raw"], str):
+                if not is_admin:
+                    raise PermissionError("Only administrators can edit raw PalWorldSettings.ini (use structured editor).")
                 ini_path.write_text(payload["raw"], encoding="utf-8")
                 _ensure_palworld_settings(sdir, int(srv["port"]), server_name=srv["name"], server_id=server_id)
                 db.add_audit_log(actor, "server", f"Edited raw PalWorldSettings.ini for '{srv['name']}'")
@@ -3735,6 +3950,8 @@ class ServerManager:
             for raw_k, raw_v in updates.items():
                 k = str(raw_k).strip()
                 if not re.fullmatch(r"[A-Za-z0-9_]{1,80}", k):
+                    continue
+                if not is_admin and k in ("RESTAPIPort", "RESTAPIEnabled"):
                     continue
                 merged[k] = re.sub(r"[\r\n]+", " ", str(raw_v if raw_v is not None else "")).strip()
             merged["PublicPort"] = str(int(srv["port"]))
@@ -3905,13 +4122,16 @@ class ServerManager:
             return {"supported": True, "kind": kind, "items": items}
 
         adir.mkdir(parents=True, exist_ok=True)
+        ad = games.get_adapter(srv["software"])
+        allowed_exts = ad.mod_extensions() if (ad and games.is_standalone_game(srv["software"])) else (".jar",)
         items = []
         for entry in sorted(adir.iterdir(), key=lambda p: p.name.lower()):
             if entry.is_symlink() or not entry.is_file():
                 continue
-            if entry.name.endswith(".jar"):
+            low_n = entry.name.lower()
+            if any(low_n.endswith(ext) for ext in allowed_exts):
                 enabled = True
-            elif entry.name.endswith(".jar.disabled"):
+            elif any(low_n.endswith(f"{ext}.disabled") for ext in allowed_exts):
                 enabled = False
             else:
                 continue
@@ -4330,8 +4550,10 @@ class ServerManager:
 
         adir.mkdir(parents=True, exist_ok=True)
         safe = os.path.basename(filename.strip())
-        if not safe.endswith(".jar"):
-            raise ValueError("Uploaded mod/plugin must end with .jar")
+        ad = games.get_adapter(srv["software"])
+        allowed_exts = ad.mod_extensions() if (ad and games.is_standalone_game(srv["software"])) else (".jar",)
+        if not any(safe.lower().endswith(ext) for ext in allowed_exts):
+            raise ValueError(f"Uploaded mod/plugin must end with {' or '.join(allowed_exts)}")
         dest = adir / safe
         shutil.move(str(tmp_file), str(dest))
         runtime_mgr.invalidate_size_cache(sdir)
@@ -4405,14 +4627,14 @@ class ServerManager:
             sw = (srv.get("software") or "").lower()
             if is_online and sw == "palworld":
                 try:
-                    rt.append_line("[Crafty Neko] Saving Palworld world before compact save backup...")
+                    rt.append_line("[Sanourah] Saving Palworld world before compact save backup...")
                     self.send_command(server_id, "save")
                     time.sleep(2.0)
                 except Exception:
                     pass
             elif is_online and sw == "bedrock":
                 try:
-                    rt.append_line("[Crafty Neko] Holding Bedrock world writes for live backup...")
+                    rt.append_line("[Sanourah] Holding Bedrock world writes for live backup...")
                     self.send_command(server_id, "save hold")
                     paused_mode = "bedrock"
                     time.sleep(1.5)
@@ -4420,7 +4642,7 @@ class ServerManager:
                     paused_mode = ""
             elif is_online and sw != "velocity":
                 try:
-                    rt.append_line("[Crafty Neko] Flushing chunks for safe live backup...")
+                    rt.append_line("[Sanourah] Flushing chunks for safe live backup...")
                     self.send_command(server_id, "save-off")
                     self.send_command(server_id, "save-all")
                     paused_mode = "java"
@@ -4498,13 +4720,13 @@ class ServerManager:
             if paused_mode == "bedrock":
                 try:
                     self.send_command(server_id, "save resume")
-                    rt.append_line("[Crafty Neko] Live backup complete; Bedrock world writes resumed.")
+                    rt.append_line("[Sanourah] Live backup complete; Bedrock world writes resumed.")
                 except Exception:
                     pass
             elif paused_mode == "java":
                 try:
                     self.send_command(server_id, "save-on")
-                    rt.append_line("[Crafty Neko] Live backup complete; world auto-save resumed.")
+                    rt.append_line("[Sanourah] Live backup complete; world auto-save resumed.")
                 except Exception:
                     pass
             rt.backup_lock.release()
@@ -4561,48 +4783,61 @@ class ServerManager:
     ) -> dict[str, Any]:
         srv = self._require_server(server_id)
         rt = self._rt(server_id)
-        with rt.lock:
-            if (rt.proc is not None and rt.proc.poll() is None) or rt.starting_in_progress or rt.maintenance_in_progress:
-                raise RuntimeError("Stop the server before restoring a backup.")
-        bpath = self.get_backup_path(server_id, filename)
-        sdir = self.server_dir(server_id).resolve()
+        if not rt.backup_lock.acquire(blocking=False):
+            raise RuntimeError("A backup or restore operation is already running for this server.")
+        try:
+            with rt.lock:
+                if (rt.proc is not None and rt.proc.poll() is None) or rt.starting_in_progress or rt.maintenance_in_progress:
+                    raise RuntimeError("Stop the server before restoring a backup.")
+                rt.maintenance_in_progress = True
+            bpath = self.get_backup_path(server_id, filename)
+            sdir = self.server_dir(server_id).resolve()
 
-        pre_snap = ""
-        if create_snapshot and sdir.is_dir() and any(sdir.iterdir()):
-            snap_info = self.create_backup(server_id, actor=actor, prefix="pre-restore", sync_cloud=False)
-            pre_snap = snap_info["filename"]
+            pre_snap = ""
+            if create_snapshot and sdir.is_dir() and any(sdir.iterdir()):
+                # Release backup_lock briefly so create_backup can acquire it safely while maintenance_in_progress guards start_server
+                rt.backup_lock.release()
+                try:
+                    snap_info = self.create_backup(server_id, actor=actor, prefix="pre-restore", sync_cloud=False)
+                    pre_snap = snap_info["filename"]
+                finally:
+                    rt.backup_lock.acquire()
 
-        with tarfile.open(bpath, "r:gz") as tf:
-            members = tf.getmembers()
-            if len(members) > MAX_ZIP_EXTRACT_FILES:
-                raise RuntimeError(f"Backup archive exceeds maximum entry limit ({MAX_ZIP_EXTRACT_FILES}).")
-            total_uncompressed = 0
-            for member in members:
-                if member.issym() or member.islnk():
-                    raise RuntimeError("Unsafe symlink in backup archive.")
-                if member.isdev() or member.isfifo() or member.ischr() or member.isblk():
-                    raise RuntimeError("Unsafe device/FIFO entry in backup archive.")
-                if hasattr(member, "issparse") and member.issparse():
-                    raise RuntimeError("Unsafe sparse file entry in backup archive.")
-                total_uncompressed += max(0, int(member.size))
-                if total_uncompressed > MAX_ZIP_EXTRACT_BYTES:
-                    raise RuntimeError("Backup archive exceeds maximum uncompressed size limit (4 GB).")
-                target = (sdir / member.name).resolve()
-                if target != sdir and not str(target).startswith(str(sdir) + os.sep):
-                    raise RuntimeError(f"Unsafe backup path: {member.name}")
-                member.mode &= 0o777
-            try:
-                tf.extractall(sdir, filter="data")
-            except TypeError:
-                tf.extractall(sdir)
-        runtime_mgr.invalidate_size_cache(sdir)
-        db.add_audit_log(
-            actor,
-            "backup",
-            f"Restored backup '{filename}' for '{srv['name']}'"
-            + (f" (pre-restore snapshot: {pre_snap})" if pre_snap else ""),
-        )
-        return {"restored": filename, "pre_restore_snapshot": pre_snap}
+            with tarfile.open(bpath, "r:gz") as tf:
+                members = tf.getmembers()
+                if len(members) > MAX_ZIP_EXTRACT_FILES:
+                    raise RuntimeError(f"Backup archive exceeds maximum entry limit ({MAX_ZIP_EXTRACT_FILES}).")
+                total_uncompressed = 0
+                for member in members:
+                    if member.issym() or member.islnk():
+                        raise RuntimeError("Unsafe symlink in backup archive.")
+                    if member.isdev() or member.isfifo() or member.ischr() or member.isblk():
+                        raise RuntimeError("Unsafe device/FIFO entry in backup archive.")
+                    if hasattr(member, "issparse") and member.issparse():
+                        raise RuntimeError("Unsafe sparse file entry in backup archive.")
+                    total_uncompressed += max(0, int(member.size))
+                    if total_uncompressed > MAX_ZIP_EXTRACT_BYTES:
+                        raise RuntimeError("Backup archive exceeds maximum uncompressed size limit (10 GB).")
+                    target = (sdir / member.name).resolve()
+                    if target != sdir and not str(target).startswith(str(sdir) + os.sep):
+                        raise RuntimeError(f"Unsafe backup path: {member.name}")
+                    member.mode &= 0o777
+                try:
+                    tf.extractall(sdir, filter="data")
+                except TypeError:
+                    tf.extractall(sdir)
+            runtime_mgr.invalidate_size_cache(sdir)
+            db.add_audit_log(
+                actor,
+                "backup",
+                f"Restored backup '{filename}' for '{srv['name']}'"
+                + (f" (pre-restore snapshot: {pre_snap})" if pre_snap else ""),
+            )
+            return {"restored": filename, "pre_restore_snapshot": pre_snap}
+        finally:
+            with rt.lock:
+                rt.maintenance_in_progress = False
+            rt.backup_lock.release()
 
     def delete_backup(self, server_id: str, filename: str, actor: str = "panel") -> None:
         srv = self._require_server(server_id)
@@ -4750,8 +4985,22 @@ class ServerManager:
             raise ValueError("Binary files cannot be opened in the text editor.")
         return {"path": rel_path, "content": raw.decode("utf-8", errors="replace")}
 
-    def write_text_file(self, server_id: str, rel_path: str, content: str) -> None:
+    def _check_file_write_allowed(self, srv: dict[str, Any], rel_path: str, is_admin: bool = True) -> None:
+        """Prevent non-admin `can_files` users from overwriting executable launch targets or shared libraries."""
+        if is_admin:
+            return
+        clean = (rel_path or "").replace("\\", "/").strip("/")
+        low = clean.lower()
+        base = os.path.basename(low)
+        launch_tgt = str(srv.get("launch_target") or "").replace("\\", "/").strip("/").lower()
+        if launch_tgt and (low == launch_tgt or base == os.path.basename(launch_tgt)):
+            raise PermissionError("Only administrators can modify the server launch executable/target.")
+        if base in _PROTECTED_NAMES or low.endswith(_PROTECTED_EXTS) or any(low.startswith(p) for p in _PROTECTED_PREFIXES):
+            raise PermissionError("Only administrators can modify executables, scripts, JARs, or runtime libraries.")
+
+    def write_text_file(self, server_id: str, rel_path: str, content: str, is_admin: bool = True) -> None:
         srv = self._require_server(server_id)
+        self._check_file_write_allowed(srv, rel_path, is_admin=is_admin)
         target = self._safe_lexical_child(server_id, rel_path)
         if target.is_symlink():
             raise PermissionError("Cannot overwrite a symlink.")
@@ -4766,20 +5015,25 @@ class ServerManager:
             _update_server_properties_port(sdir, int(srv["port"]), software=srv.get("software", ""))
         elif target.resolve() == sdir / "velocity.toml":
             _update_velocity_toml_port(sdir, int(srv["port"]))
+        elif not is_admin and target.resolve() == _palworld_ini_path(sdir).resolve():
+            # Re-enforce RESTAPIPort & RESTAPIEnabled if a non-admin edited raw PalWorldSettings.ini
+            _ensure_palworld_settings(sdir, int(srv["port"]), server_name=srv["name"], server_id=server_id)
 
     def create_text_file(
-        self, server_id: str, rel_dir: str, filename: str, content: str = ""
+        self, server_id: str, rel_dir: str, filename: str, content: str = "", is_admin: bool = True
     ) -> dict[str, Any]:
+        srv = self._require_server(server_id)
         parent = self._safe_path(server_id, rel_dir)
         if not parent.is_dir():
             raise FileNotFoundError("Target directory does not exist.")
         safe = os.path.basename(filename.strip())
         if not safe or safe in (".", ".."):
             raise ValueError("Invalid filename.")
-        dest = (parent / safe).resolve()
         sdir = self.server_dir(server_id).resolve()
+        dest = (parent / safe).resolve()
         if not str(dest).startswith(str(sdir) + os.sep):
             raise PermissionError("Invalid file path.")
+        self._check_file_write_allowed(srv, dest.relative_to(sdir).as_posix(), is_admin=is_admin)
         if dest.exists():
             raise ValueError(f"'{safe}' already exists.")
         runtime_mgr.require_free_disk_mb(250)
@@ -4787,8 +5041,9 @@ class ServerManager:
         return {"name": safe, "path": dest.relative_to(sdir).as_posix()}
 
     def save_uploaded_file(
-        self, server_id: str, rel_dir: str, filename: str, tmp_file: Path
+        self, server_id: str, rel_dir: str, filename: str, tmp_file: Path, is_admin: bool = True
     ) -> dict[str, Any]:
+        srv = self._require_server(server_id)
         parent = self._safe_path(server_id, rel_dir)
         if not parent.is_dir():
             raise FileNotFoundError("Target directory does not exist.")
@@ -4799,6 +5054,9 @@ class ServerManager:
         sdir = self.server_dir(server_id).resolve()
         if not str(dest).startswith(str(sdir) + os.sep):
             raise PermissionError("Invalid upload path.")
+        if dest.is_dir():
+            raise ValueError(f"'{safe_name}' is a directory.")
+        self._check_file_write_allowed(srv, dest.relative_to(sdir).as_posix(), is_admin=is_admin)
         shutil.move(str(tmp_file), str(dest))
         runtime_mgr.invalidate_size_cache(sdir)
         return {"name": safe_name, "size": dest.stat().st_size}
@@ -4814,7 +5072,9 @@ class ServerManager:
             raise PermissionError("Invalid folder path.")
         dest.mkdir(parents=True, exist_ok=True)
 
-    def rename_path(self, server_id: str, old_rel: str, new_name: str) -> None:
+    def rename_path(self, server_id: str, old_rel: str, new_name: str, is_admin: bool = True) -> None:
+        srv = self._require_server(server_id)
+        self._check_file_write_allowed(srv, old_rel, is_admin=is_admin)
         src = self._safe_lexical_child(server_id, old_rel)
         sdir = self.server_dir(server_id).resolve()
         if src == sdir or (not src.exists() and not src.is_symlink()):
@@ -4825,12 +5085,21 @@ class ServerManager:
         dest = src.parent / safe
         if not str(dest.parent.resolve()).startswith(str(sdir) + os.sep) and dest.parent.resolve() != sdir:
             raise PermissionError("Invalid destination path.")
+        self._check_file_write_allowed(srv, dest.relative_to(sdir).as_posix(), is_admin=is_admin)
+        if dest.exists() or dest.is_symlink():
+            raise ValueError(f"Target '{safe}' already exists.")
         os.replace(src, dest)
 
-    def unzip_file(self, server_id: str, rel_path: str) -> int:
+    def unzip_file(self, server_id: str, rel_path: str, is_admin: bool = True) -> int:
+        srv = self._require_server(server_id)
+        self._check_file_write_allowed(srv, rel_path, is_admin=is_admin)
         zpath = self._safe_path(server_id, rel_path)
         if not zpath.is_file() or not zpath.name.lower().endswith(".zip"):
             raise ValueError("Selected file is not a .zip archive.")
+        if not is_admin:
+            with zipfile.ZipFile(zpath, "r") as zf:
+                for zi in zf.infolist():
+                    self._check_file_write_allowed(srv, zi.filename, is_admin=False)
         runtime_mgr.require_free_disk_mb(400)
         count = _safe_extract_zip(zpath, zpath.parent, flatten_single_root=False)
         runtime_mgr.invalidate_size_cache(self.server_dir(server_id))
@@ -4919,7 +5188,9 @@ class ServerManager:
             raise FileNotFoundError("File not found.")
         return target
 
-    def delete_path(self, server_id: str, rel_path: str) -> None:
+    def delete_path(self, server_id: str, rel_path: str, is_admin: bool = True) -> None:
+        srv = self._require_server(server_id)
+        self._check_file_write_allowed(srv, rel_path, is_admin=is_admin)
         target = self._safe_lexical_child(server_id, rel_path)
         sdir = self.server_dir(server_id).resolve()
         if target == sdir:
@@ -5010,6 +5281,8 @@ class ServerManager:
             raise ValueError("Server icon must be a valid PNG file (Minecraft requires 64x64 server-icon.png).")
         width, height = struct.unpack(">II", hdr[16:24])
         dest = self.server_dir(server_id) / "server-icon.png"
+        if dest.is_symlink():
+            raise PermissionError("server-icon.png cannot be a symlink.")
         shutil.move(str(tmp_file), str(dest))
         db.add_audit_log(actor, "server", f"Updated server-icon.png ({width}x{height}) for '{srv['name']}'")
         warning = "" if (width == 64 and height == 64) else f"Note: Image is {width}x{height}; Minecraft displays 64x64 icons best."
@@ -5055,7 +5328,7 @@ class ServerManager:
             _ensure_palworld_settings(dest_dir, port, server_name=clean_name, server_id=new_id)
         else:
             _update_server_properties_port(
-                dest_dir, port, motd=f"{clean_name} - Hosted on Crafty Neko", software=src.get("software", "")
+                dest_dir, port, motd=f"{clean_name} - Hosted on Sanourah", software=src.get("software", "")
             )
         record = {
             "id": new_id,
@@ -5155,7 +5428,6 @@ class ServerManager:
         seed = props.get("level-seed", "")
 
         worlds: list[dict[str, Any]] = []
-        seen: set[str] = set()
         if scan_root.is_dir():
             for entry in sorted(scan_root.iterdir(), key=lambda p: p.name.lower()):
                 if not entry.is_dir() or entry.is_symlink():
@@ -5173,7 +5445,6 @@ class ServerManager:
                 )
                 if not (is_active_primary or is_nether or is_end or has_level_dat or has_region):
                     continue
-                seen.add(name)
                 dim = "overworld" if is_active_primary else ("nether" if is_nether else ("end" if is_end else "custom"))
                 sz_mb = round(runtime_mgr.get_dir_size_bytes_cached(entry, ttl_sec=20.0) / (1024 * 1024), 2)
                 worlds.append(
@@ -5539,9 +5810,9 @@ class ServerManager:
                 install_error=None,
             )
             db.add_audit_log(actor, "mods", f"Updating {src} modpack on '{srv['name']}' -> {new_vname}")
-            rt.append_line(f"[Crafty Neko] Updating modpack to {new_vname} (worlds & user data preserved)...")
+            rt.append_line(f"[Sanourah] Updating modpack to {new_vname} (worlds & user data preserved)...")
             if pre_snap:
-                rt.append_line(f"[Crafty Neko] Pre-update snapshot saved: {pre_snap}")
+                rt.append_line(f"[Sanourah] Pre-update snapshot saved: {pre_snap}")
         except Exception:
             with rt.lock:
                 rt.maintenance_in_progress = False
@@ -5624,7 +5895,7 @@ class ServerManager:
                     install_error=None,
                 )
                 runtime_mgr.invalidate_size_cache(sdir)
-                rt.append_line(f"[Crafty Neko] Modpack updated to {new_vname} and ready!")
+                rt.append_line(f"[Sanourah] Modpack updated to {new_vname} and ready!")
             except Exception as exc:
                 if staged_mods_bak and staged_mods_bak.exists():
                     try:
@@ -5634,7 +5905,7 @@ class ServerManager:
                     except Exception:
                         pass
                 db.update_server_install(server_id, "error", str(exc))
-                rt.append_line(f"[Crafty Neko] Modpack update failed: {exc}")
+                rt.append_line(f"[Sanourah] Modpack update failed: {exc}")
             finally:
                 with rt.lock:
                     rt.maintenance_in_progress = False
@@ -5792,3 +6063,86 @@ class ServerManager:
             "truncated": False,
             "matches": matches,
         }
+
+    def check_game_update(self, server_id: str) -> dict[str, Any]:
+        srv = self._require_server(server_id)
+        sw = (srv.get("software") or "").lower()
+        if sw == "palworld":
+            return self.check_palworld_updates(server_id)
+        ad = games.get_adapter(sw)
+        if not ad or not ad.capabilities.get("supports_updates"):
+            return {"update_available": False, "note": f"Updates are managed manually for {sw}."}
+        return ad.check_update(self.server_dir(server_id), srv)
+
+    def apply_game_update(self, server_id: str, actor: str = "panel") -> dict[str, Any]:
+        srv = self._require_server(server_id)
+        sw = (srv.get("software") or "").lower()
+        if sw == "palworld":
+            return {"ok": True, "server": self.request_palworld_update(server_id, actor=actor)}
+        ad = games.get_adapter(sw)
+        if not ad or not ad.capabilities.get("supports_updates"):
+            raise ValueError(f"In-place updates are not supported for {sw}.")
+        rt = self._rt(server_id)
+        with rt.lock:
+            if (rt.proc is not None and rt.proc.poll() is None) or rt.starting_in_progress or rt.maintenance_in_progress:
+                raise RuntimeError("Stop the server before updating.")
+            rt.maintenance_in_progress = True
+        try:
+            res = ad.apply_update(self.server_dir(server_id), srv, rt.append_line)
+            if res.get("version"):
+                db.update_server_fields(server_id, mc_version=str(res["version"]))
+            db.add_audit_log(actor, "server", f"Updated {ad.name} server '{srv['name']}' to {res.get('version', 'latest')}")
+            return {"ok": True, **res, "server": self.get_server(server_id)}
+        finally:
+            with rt.lock:
+                rt.maintenance_in_progress = False
+
+    def save_server_as_template(
+        self, server_id: str, name: str, description: str = "", actor: str = "panel"
+    ) -> dict[str, Any]:
+        srv = self._require_server(server_id)
+        cfg_obj = {
+            "memory_mb": int(srv["memory_mb"]),
+            "java_major": int(srv["java_major"]),
+            "jvm_args": srv.get("jvm_args") or "",
+            "cpu_quota_pct": int(srv.get("cpu_quota_pct") or 0),
+            "mem_limit_mb": int(srv.get("mem_limit_mb") or 0),
+            "game_config": read_game_cfg(srv),
+        }
+        tpl = db.create_template(
+            name=name,
+            game_id=srv.get("game_id") or srv["software"],
+            software=srv["software"],
+            description=description,
+            config_json=json.dumps(cfg_obj),
+        )
+        db.add_audit_log(actor, "server", f"Saved template '{tpl['name']}' from '{srv['name']}'")
+        return tpl
+
+    def create_server_from_template(
+        self, template_id: int, overrides: dict[str, Any], actor: str = "panel"
+    ) -> dict[str, Any]:
+        tpl = db.get_template(template_id)
+        if not tpl:
+            raise FileNotFoundError("Server template not found.")
+        tcfg = json.loads(tpl.get("config_json") or "{}")
+        payload = {
+            "name": str(overrides.get("name") or f"{tpl['name']}-srv"),
+            "software": tpl["software"],
+            "mc_version": str(overrides.get("mc_version") or "latest"),
+            "port": int(overrides.get("port") or db.get_next_available_port()),
+            "memory_mb": int(overrides.get("memory_mb") or tcfg.get("memory_mb") or 2048),
+            "eula_accepted": bool(overrides.get("eula_accepted", True)),
+            "game_config": tcfg.get("game_config") or {},
+        }
+        created = self.create_server(payload, actor=actor)
+        upd: dict[str, Any] = {}
+        if tcfg.get("jvm_args"):
+            upd["jvm_args"] = tcfg["jvm_args"]
+        if tcfg.get("cpu_quota_pct"):
+            upd["cpu_quota_pct"] = int(tcfg["cpu_quota_pct"])
+        if tcfg.get("mem_limit_mb"):
+            upd["mem_limit_mb"] = int(tcfg["mem_limit_mb"])
+        if upd:
+            db.update_server_fields(created["id"], **upd)
+        return self.get_server(created["id"])

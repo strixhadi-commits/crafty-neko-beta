@@ -1,4 +1,4 @@
-"""Outgoing Discord, Slack & custom HTTP webhook alerts (Crafty Controller v4 style)."""
+"""Outgoing Discord, Slack & custom HTTP webhook alerts for Sanourah."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ from typing import Any
 
 import db
 import runtime_mgr
+import version
 
-_WEBHOOK_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="crafty-webhook")
+_WEBHOOK_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="sanourah-webhook")
 _PENDING_LOCK = threading.Lock()
 _PENDING_WEBHOOKS = 0
 _MAX_PENDING_WEBHOOKS = 64
@@ -54,7 +55,7 @@ def build_webhook_payload(
             if v:
                 fields.append({"name": str(k)[:256], "value": str(v)[:1000], "inline": True})
         return {
-            "username": "Crafty Neko",
+            "username": version.APP_NAME,
             "allowed_mentions": {"parse": []},
             "embeds": [
                 {
@@ -62,7 +63,7 @@ def build_webhook_payload(
                     "description": details[:1800],
                     "color": color_hex,
                     "fields": fields[:25],
-                    "footer": {"text": f"Crafty Neko • {server_id or 'global'}"[:2048]},
+                    "footer": {"text": f"{version.APP_NAME} • {server_id or 'global'}"[:2048]},
                     "timestamp": ts,
                 }
             ],
@@ -77,7 +78,7 @@ def build_webhook_payload(
 
     # Custom JSON webhook
     return {
-        "source": "crafty-neko",
+        "source": "sanourah",
         "event": event,
         "server_id": server_id,
         "server_name": server_name,
@@ -104,7 +105,7 @@ def send_webhook_sync(
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "Crafty-Neko-Webhook/1.09",
+            "User-Agent": f"Sanourah-Webhook/{version.VERSION}",
         },
         method="POST",
     )

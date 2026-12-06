@@ -24,6 +24,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
+import version
+
 BASE_DIR = Path(__file__).resolve().parent
 JAVA_DIR = BASE_DIR / "java"
 SERVERS_DIR = BASE_DIR / "servers"
@@ -37,8 +39,28 @@ DEPOTDOWNLOADER_DIR = BIN_DIR / "depotdownloader"
 STEAM_SDK_DIR = BIN_DIR / "steam_sdk"
 DEPOTDOWNLOADER_LATEST_API = "https://api.github.com/repos/SteamRE/DepotDownloader/releases/latest"
 DEPOTDOWNLOADER_FALLBACK_VER = "3.4.0"
-USER_AGENT = "CraftyNeko/1.09 (+https://localhost)"
+USER_AGENT = version.USER_AGENT
 IS_WINDOWS = os.name == "nt"
+_CGROUPS_PROBE: bool | None = None
+
+
+def has_systemd_user_cgroups() -> bool:
+    """Check once whether systemd --user --scope resource limits work on this host."""
+    global _CGROUPS_PROBE
+    if IS_WINDOWS:
+        return False
+    if _CGROUPS_PROBE is not None:
+        return _CGROUPS_PROBE
+    try:
+        res = subprocess.run(
+            ["systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMax=256M", "--", "true"],
+            capture_output=True,
+            timeout=5,
+        )
+        _CGROUPS_PROBE = res.returncode == 0
+    except Exception:
+        _CGROUPS_PROBE = False
+    return _CGROUPS_PROBE
 
 _CPU_LOCK = threading.Lock()
 _PREV_CPU: tuple[int, int] | None = None
@@ -837,7 +859,7 @@ def get_storage_breakdown(server_names: dict[str, str] | None = None) -> dict[st
     servers_total_bytes = 0
     if SERVERS_DIR.exists():
         for entry in sorted(SERVERS_DIR.iterdir()):
-            if entry.is_dir():
+            if entry.is_dir() and not entry.is_symlink():
                 sz = get_dir_size_bytes_cached(entry, ttl_sec=45.0)
                 servers_total_bytes += sz
                 servers_list.append(
@@ -861,6 +883,7 @@ def get_storage_breakdown(server_names: dict[str, str] | None = None) -> dict[st
         "java_mb": round(java_bytes / (1024 * 1024), 1),
         "backups_mb": round(backups_bytes / (1024 * 1024), 1),
         "servers_mb": round(servers_total_bytes / (1024 * 1024), 1),
+        "sanourah_total_mb": crafty_neko_total_mb,
         "crafty_neko_total_mb": crafty_neko_total_mb,
         "servers": servers_list,
     }
@@ -1162,7 +1185,7 @@ def ensure_depotdownloader(log_cb: Callable[[str], None] | None = None) -> Path:
         asset_name = _depotdownloader_asset_name()
         url = _resolve_depotdownloader_url(asset_name)
         if log_cb:
-            log_cb(f"[Crafty Neko] Installing portable DepotDownloader ({asset_name})...")
+            log_cb(f"[Sanourah] Installing portable DepotDownloader ({asset_name})...")
 
         archive_path = TMP_DIR / f"depotdownloader-{secrets.token_hex(4)}.zip"
         extract_tmp = BIN_DIR / f".tmp-depotdownloader-{secrets.token_hex(3)}"
@@ -1216,7 +1239,7 @@ def ensure_depotdownloader(log_cb: Callable[[str], None] | None = None) -> Path:
         if not target_bin.is_file():
             raise RuntimeError("DepotDownloader installation completed but binary is missing.")
         if log_cb:
-            log_cb("[Crafty Neko] DepotDownloader ready.")
+            log_cb("[Sanourah] DepotDownloader ready.")
         return target_bin
 
 
@@ -1232,7 +1255,9 @@ def ensure_steam_sdk64(log_cb: Callable[[str], None] | None = None) -> Path | No
         try:
             home_sdk.parent.mkdir(parents=True, exist_ok=True)
             if not home_sdk.exists() or home_sdk.stat().st_size != src.stat().st_size:
-                shutil.copy2(str(src), str(home_sdk))
+                part = home_sdk.parent / f".steamclient.so.{os.getpid()}.part"
+                shutil.copy2(str(src), str(part))
+                os.replace(part, home_sdk)
         except OSError:
             pass
 
@@ -1247,7 +1272,7 @@ def ensure_steam_sdk64(log_cb: Callable[[str], None] | None = None) -> Path | No
         TMP_DIR.mkdir(parents=True, exist_ok=True)
 
         if log_cb:
-            log_cb("[Crafty Neko] Installing Steamworks SDK runtime (AppID 1007)...")
+            log_cb("[Sanourah] Installing Steamworks SDK runtime (AppID 1007)...")
 
         env = os.environ.copy()
         env.setdefault("DOTNET_BUNDLE_EXTRACT_BASE_DIR", str(TMP_DIR / "dotnet_bundle"))
@@ -1276,5 +1301,5 @@ def ensure_steam_sdk64(log_cb: Callable[[str], None] | None = None) -> Path | No
 
         _sync_home_sdk(sdk_target)
         if log_cb:
-            log_cb("[Crafty Neko] Steamworks SDK (steamclient.so) ready.")
+            log_cb("[Sanourah] Steamworks SDK (steamclient.so) ready.")
         return sdk_target
